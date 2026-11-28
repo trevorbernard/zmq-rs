@@ -117,7 +117,7 @@ pub trait Routing: Default + fmt::Debug + Send {
 
 impl Routing for LoadBalancer {}
 impl Routing for FairQueue {}
-impl Routing for Requester {}
+impl Routing for ReqRouting {}
 impl Routing for Replier {}
 impl Routing for DealerRouting {}
 impl Routing for RouterRouting {}
@@ -134,13 +134,13 @@ impl Routing for Subscriber {
 
 /// A socket type that receives, so its sockets can be
 /// [polled](crate::poll) until a receive would not wait, with
-/// [`Socket::readable`]. REQ has none: its [`request`](Socket::request)
-/// waits for its own reply.
+/// [`Socket::readable`]. For a REQ that is the reply to the request it
+/// sent; types that only send, such as PUSH, have none.
 ///
 /// ```compile_fail
 /// # let context = zmq::Context::new().unwrap();
-/// let mut req = context.socket::<zmq::Req>().unwrap();
-/// zmq::poll([req.readable()]);
+/// let mut push = context.socket::<zmq::Push>().unwrap();
+/// zmq::poll([push.readable()]);
 /// ```
 pub trait Receives: SocketType + Sized {
     /// The next item from the socket's peers, as the type's receives
@@ -368,6 +368,27 @@ impl Receives for Rep {
     }
 }
 
+impl Receives for Req {
+    /// The reply to the request a send started, or that its peer is gone.
+    /// Pending while nothing is asked: libzmq's REQ is not readable then.
+    fn poll_next(
+        socket: &mut Socket<Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Result<Message, PeerGone>> {
+        socket.peers.accept(cx);
+        let ReqRouting { requester, awaited } = &mut socket.routing;
+        let Some(outstanding) = awaited else {
+            return Poll::Pending;
+        };
+        let Poll::Ready(reply) = requester.poll_reply(socket.peers.list_mut(), outstanding, cx)
+        else {
+            return Poll::Pending;
+        };
+        *awaited = None;
+        Poll::Ready(reply)
+    }
+}
+
 impl Receives for Dealer {
     fn poll_next(socket: &mut Socket<Self>, cx: &mut TaskContext<'_>) -> Poll<Message> {
         poll_fair_queued(&mut socket.peers, &mut socket.routing.recv, cx)
@@ -456,6 +477,42 @@ impl WaitsForRoom for Dealer {
     ) -> Poll<()> {
         socket.peers.accept(cx);
         poll_load_balanced(socket.peers.list_mut(), &mut socket.routing.send, slot, cx)
+    }
+}
+
+impl WaitsForRoom for Req {
+    fn poll_room(socket: &mut Socket<Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        socket.peers.accept(cx);
+        socket
+            .routing
+            .requester
+            .poll_ready(socket.peers.list_mut(), cx)
+    }
+
+    /// The request awaited is abandoned whether or not this one goes
+    /// through, as libzmq's relaxed REQ leaves its receiving state before
+    /// it looks for a peer with room.
+    fn poll_send(
+        socket: &mut Socket<Self>,
+        slot: &mut Option<Message>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<()> {
+        socket.peers.accept(cx);
+        let Some(body) = slot.take() else {
+            return Poll::Ready(());
+        };
+        socket.abandon();
+        let ReqRouting { requester, awaited } = &mut socket.routing;
+        match requester.poll_send(socket.peers.list_mut(), body, cx) {
+            Ok(outstanding) => {
+                *awaited = Some(outstanding);
+                Poll::Ready(())
+            }
+            Err(body) => {
+                *slot = Some(body);
+                Poll::Pending
+            }
+        }
     }
 }
 
@@ -678,7 +735,9 @@ pub enum Router {}
 
 /// Sends requests and receives their replies in lockstep (RFC 28): each
 /// [`request`](Socket::request) goes to the next REP or ROUTER peer with
-/// room, and only that peer's reply is accepted.
+/// room, and only that peer's reply is accepted. `send` and
+/// `try_recv` are its two halves, for a loop that
+/// [polls](crate::poll()) the socket among others.
 #[derive(Debug)]
 pub enum Req {}
 
@@ -688,11 +747,21 @@ pub enum Req {}
 #[derive(Debug)]
 pub enum Rep {}
 
+/// REQ's routing, and the request it awaits a reply to.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct ReqRouting {
+    requester: Requester,
+    /// The request a send started, until its reply is taken or another
+    /// send or request abandons it.
+    awaited: Option<Outstanding>,
+}
+
 impl sealed::Sealed for Req {}
 impl SocketType for Req {
     const KIND: zmtp::SocketType = zmtp::SocketType::Req;
-    type Routing = Requester;
-    type Received = Infallible;
+    type Routing = ReqRouting;
+    type Received = Result<Message, PeerGone>;
 }
 
 impl sealed::Sealed for Rep {}
@@ -1882,19 +1951,22 @@ impl Socket<Dealer> {
 
 impl Socket<Req> {
     /// Tags requests with an id so that a reply to an abandoned request,
-    /// such as a dropped [`request_async`](Self::request_async) future, is
+    /// such as a dropped [`request_async`](Self::request_async) future or
+    /// one that another `send` followed, is
     /// recognised and dropped (libzmq's `ZMQ_REQ_CORRELATE`). Off by default.
     ///
     /// Without it, the next request to the same peer may receive the reply
     /// meant for the abandoned one. Peers echo the id as part of the
     /// envelope; a ROUTER application sees it as an extra frame.
     pub fn set_correlation(&mut self, on: bool) {
-        self.routing.set_correlate(on);
+        self.routing.requester.set_correlate(on);
     }
 
     /// Sends `message` to the next peer with room and waits for its reply,
     /// blocking the thread. Fails if that peer's connection closes first.
+    /// A request that `send` started is abandoned.
     pub fn request(&mut self, message: impl Into<Message>) -> Result<Message, RequestError> {
+        self.abandon();
         let mut state = RequestState::Sending(Some(message.into()));
         RequestError::from_poll(wait::block_on(|cx| {
             self.poll_alive(cx, |socket, cx| socket.poll_request(&mut state, cx))
@@ -1916,6 +1988,7 @@ impl Socket<Req> {
         timeout: Duration,
     ) -> Result<Message, RequestError> {
         self.set_correlation(true);
+        self.abandon();
         let mut state = RequestState::Sending(Some(message.into()));
         match wait::block_on_until(wait::deadline(timeout), |cx| {
             self.poll_alive(cx, |socket, cx| socket.poll_request(&mut state, cx))
@@ -1932,6 +2005,7 @@ impl Socket<Req> {
         &mut self,
         message: impl Into<Message>,
     ) -> Result<Message, RequestError> {
+        self.abandon();
         let mut state = RequestState::Sending(Some(message.into()));
         RequestError::from_poll(
             future::poll_fn(|cx| {
@@ -1939,6 +2013,94 @@ impl Socket<Req> {
             })
             .await,
         )
+    }
+
+    /// Sends `request` to the next peer with room and returns without
+    /// waiting for its reply, blocking only while no peer has room: the
+    /// first half of [`request`](Self::request), as libzmq's `zmq_send` on
+    /// a REQ. The reply is taken with `try_recv`, once a
+    /// [poll](crate::poll()) of [`readable`](Self::readable) says it is
+    /// in, so that a loop serves its other sockets meanwhile:
+    ///
+    /// ```
+    /// # use zmq::{Context, Pull, Rep, Req};
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let context = Context::new()?;
+    /// # let mut service = context.socket::<Rep>()?;
+    /// # service.bind("inproc://service")?;
+    /// # let mut jobs = context.socket::<Pull>()?;
+    /// let mut req = context.socket::<Req>()?;
+    /// req.connect("inproc://service")?;
+    /// req.send("ask")?;
+    /// # service.recv()?.reply("answer")?;
+    /// let reply = loop {
+    ///     let [replied, job] = zmq::poll([req.readable(), jobs.readable()])?;
+    ///     if job {
+    ///         let _job = jobs.try_recv()?.expect("readable");
+    ///     }
+    ///     if replied {
+    ///         break req.try_recv()?.expect("readable");
+    ///     }
+    /// };
+    /// assert_eq!(reply, "answer");
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// A request still awaiting its reply is abandoned, whether or not
+    /// this one is sent, as by libzmq's REQ with `ZMQ_REQ_RELAXED`; see
+    /// [`set_correlation`](Self::set_correlation). So the socket is
+    /// [`writable`](Self::writable) whenever a peer has room, a reply
+    /// awaited or not.
+    pub fn send(&mut self, request: impl Into<Message>) -> Result<(), Terminated> {
+        self.send_message(request.into())
+    }
+
+    /// Sends `request` as `send` does if a peer has room,
+    /// otherwise hands it back. Never blocks.
+    pub fn try_send(&mut self, request: impl Into<Message>) -> Result<(), TrySendError<Message>> {
+        self.try_send_message(request.into())
+    }
+
+    /// Sends `request` as `send` does, blocking for at most
+    /// `timeout` while no peer has room. Hands it back if there is still
+    /// no room.
+    pub fn send_timeout(
+        &mut self,
+        request: impl Into<Message>,
+        timeout: Duration,
+    ) -> Result<(), TrySendError<Message>> {
+        self.send_message_timeout(request.into(), timeout)
+    }
+
+    /// Sends `request` as `send` does, waiting while no peer
+    /// has room.
+    pub async fn send_async(&mut self, request: impl Into<Message>) -> Result<(), Terminated> {
+        self.send_message_async(request.into()).await
+    }
+
+    /// The reply to the request last sent, if it is in: the
+    /// second half of [`request`](Self::request). `None` while it is
+    /// awaited, and when no request awaits one. Fails if the peer the
+    /// request went to closed first; the request is then over.
+    ///
+    /// There is no receive that waits, as libzmq's `zmq_recv` does:
+    /// [`request`](Self::request) sends and waits, and a
+    /// [poll](crate::poll()) of [`readable`](Self::readable) waits for a
+    /// reply among other sockets.
+    pub fn try_recv(&mut self) -> Result<Option<Message>, RequestError> {
+        match self.try_recv_next() {
+            Ok(Some(reply)) => RequestError::from_poll(Ok(reply)).map(Some),
+            Ok(None) => Ok(None),
+            Err(Terminated) => Err(RequestError::Terminated),
+        }
+    }
+
+    /// Forgets the request a send started, and its reply if a poll found
+    /// it.
+    fn abandon(&mut self) {
+        self.routing.awaited = None;
+        self.pending = None;
     }
 
     fn poll_request(
@@ -1952,7 +2114,7 @@ impl Socket<Req> {
             match state {
                 RequestState::Sending(slot) => {
                     let body = slot.take().expect("a send put back its message to retry");
-                    match self.routing.poll_send(peers, body, cx) {
+                    match self.routing.requester.poll_send(peers, body, cx) {
                         Ok(outstanding) => *state = RequestState::Waiting(outstanding),
                         Err(body) => {
                             *slot = Some(body);
@@ -1961,7 +2123,7 @@ impl Socket<Req> {
                     }
                 }
                 RequestState::Waiting(outstanding) => {
-                    return self.routing.poll_reply(peers, outstanding, cx);
+                    return self.routing.requester.poll_reply(peers, outstanding, cx);
                 }
             }
         }

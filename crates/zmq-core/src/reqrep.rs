@@ -112,6 +112,11 @@ impl Requester {
         self.correlate = correlate;
     }
 
+    /// Ready once a request would be sent at once; registers `cx` if not.
+    pub fn poll_ready(&mut self, peers: &mut PeerList, cx: &mut TaskContext<'_>) -> Poll<()> {
+        self.balancer.poll_ready(peers, cx)
+    }
+
     /// Sends `body` as a request to the next peer with room. Hands it back,
     /// with `cx` registered, if no peer has room.
     pub fn poll_send(

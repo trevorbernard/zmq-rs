@@ -225,6 +225,11 @@ libzmq does too. `inproc` and PEER's `connect_peer` ignore the option.
 In the `zmq` crate, REQ/REP lockstep is a borrow: `Socket<Req>::request`
 takes `&mut self` until the reply arrives, and `Socket<Rep>::recv` returns a
 `Request<'_>` that borrows the socket until `reply(self, ..)` consumes it.
+`Socket<Req>::send` and `try_recv` are `request`'s two halves, for a loop
+that polls the REQ among other sockets: the socket then keeps the
+`Outstanding` request itself (`ReqRouting`), and a later send or request
+replaces it, as libzmq's `ZMQ_REQ_RELAXED` has it. A request sent
+discards whatever its peers had sent before it, as libzmq's does.
 
 Each peer has a stable `PeerKey`. Keys only grow and removals keep order,
 so a peer is found by binary search. A connection learns its peer from the

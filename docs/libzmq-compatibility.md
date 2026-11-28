@@ -79,6 +79,7 @@ Divergences that stand.
 | An XPUB hands over a subscription read from a message of several frames as the last frame of the message the frames before it began | `XPubEvent::Message` of those frames, then the `Subscribe` or `Cancel` |
 | `ZMQ_ROUTER_MANDATORY` off drops silently | A send to an unknown routing id always reports it; ignoring the error is libzmq's default |
 | A REP's reply to a requester that has gone succeeds, and is dropped | `ReplyError::PeerGone`, to ignore likewise |
+| A REQ's `zmq_recv` waits for the reply, and fails with `EFSM` when nothing was asked | `try_recv` once a poll of `readable` says the reply is in, or `request`, which sends and waits; with nothing asked `try_recv` finds nothing |
 | `ZMQ_XPUB_NODROP` | `send_all` and its variants, per call |
 | XPUB receives `01`/`00`-prefixed messages | `XPubEvent` |
 | `ZMQ_XPUB_MANUAL`, `ZMQ_XPUB_MANUAL_LAST_VALUE` | `ManualXPub`, `SubscriptionRequest` |
@@ -97,7 +98,7 @@ Divergences that stand.
 
 | libzmq | zmq-rs | Why it stands |
 |---|---|---|
-| A REQ waits forever if its peer closes before replying | `RequestError::PeerGone` | The typed `request` has no state to be stuck in |
+| A REQ waits forever if its peer closes before replying | `RequestError::PeerGone`, from `request` and from `try_recv`, which a poll is woken for | The typed `request` has no state to be stuck in |
 | A REQ is stuck (`EFSM`) after a receive times out, unless `ZMQ_REQ_RELAXED` | Takes a new request; `request_timeout` turns on correlation for good | As above; a ROUTER serving it then sees the request id frame |
 | `zmq_unbind` closes the listener in the background | Returns once it is closed | A stronger guarantee |
 | A queue's writer learns of what its reader took in batches, so over `tcp` and `ipc` a send can be refused before the HWM is reached | It learns at once: a send is refused only when the queue is full | Fewer refusals; nothing that was sent on libzmq is refused |
@@ -176,7 +177,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_ZAP_DOMAIN`, `ZMQ_ZAP_ENFORCE_DOMAIN` (d) | A domain comes only with an `Authenticator` | Gap, with the ZAP handler socket |
 | `ZMQ_PROBE_ROUTER` | `set_probe` on DEALER and ROUTER | Same; Gap on REQ |
 | `ZMQ_REQ_CORRELATE` | `set_correlation` | Same; Verified for what is sent and which reply is taken (`tests/interop/tests/options.rs`) |
-| `ZMQ_REQ_RELAXED` | Always | Exception |
+| `ZMQ_REQ_RELAXED` | Always | Exception; Verified against libzmq's REQ with it set, for when the socket is readable and writable, which reply it takes, and that a send refused for want of room abandons the request before it (`tests/interop/tests/req_poll.rs`) |
 | `ZMQ_CONFLATE` | `set_conflate` | Same; Verified on a PULL (`tests/interop/tests/options.rs`). Exception: subscriptions |
 | `ZMQ_ROUTER_HANDOVER` | `set_handover` | Same; Verified (`tests/interop/tests/options.rs`, `tests/interop/tests/router.rs`) |
 | `ZMQ_TOS` | `type_of_service` | Same |
@@ -235,7 +236,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_msg_gets` | `Message::property` | Same; Gap for a draft socket's `Frame` and an XPUB's subscription events |
 | `zmq_msg_get (ZMQ_SRCFD)` | | Gap |
 | `zmq_msg_routing_id`, `zmq_msg_group` and their setters (d) | `ClientId`, `PeerId`, `Group` | Same |
-| `zmq_poll` over sockets | `zmq::poll`, `poll_timeout`, over an array or a `Vec` of items | Same, and a `Monitor` with them (`Monitor::readable`); Gap: REQ cannot be polled |
+| `zmq_poll` over sockets | `zmq::poll`, `poll_timeout`, over an array or a `Vec` of items | Same, and a `Monitor` with them (`Monitor::readable`); Verified for a REQ, whose request is sent and whose reply is taken in two calls (`tests/interop/tests/req_poll.rs`) |
 | `zmq_poll` over file descriptors | `PollItem::fd_readable`, `fd_writable`, with sockets in one `poll` | Same; Verified for a readable one (`crates/zmq/tests/libzmq/zmq_poll_fd.rs`); Exception (API shape) for `ZMQ_POLLERR`; Gap: `ZMQ_POLLPRI` |
 | `zmq_ppoll` | | Gap |
 | `zmq_poller_*` (d), with `zmq_poller_fd` and `_add_fd` | `zmq::poll`, `poll_timeout` over a `Vec`, file descriptors among its items | Exception (API shape); Gap: `zmq_poller_fd` |
@@ -284,7 +285,7 @@ known to fall short of the bar:
   - a SOCKS proxy that asks for a user name and password
   - an option on any socket type but the one named in its row
 - **libzmq's tests, as ported** (`crates/zmq/tests/libzmq/`), read
-  against the Reference's on 2026-11-22. Of 81, 43 have every case and
+  against the Reference's on 2026-11-22. Of 81, 45 have every case and
   assert what libzmq's assert. The others, by what keeps them from it:
   - **Cases left out**, for a Gap, an Exclusion or the API's shape:
     `poller` (7 of 49), `security_zap` (12 of 30), `monitor` (3 of 10),
@@ -295,14 +296,14 @@ known to fall short of the bar:
     `proxy_single_socket`; and the options
     read back in `sockopt_hwm`, `socks` and `diffserv`.
   - **An Exception asserted** in place of libzmq's outcome:
-    `router_mandatory`, `bind_src_address`, `req_relaxed`, `reqrep_ipc`,
+    `router_mandatory`, `bind_src_address`, `reqrep_ipc`,
     `xpub_manual_last_value`, `hwm_pubsub`, `reconnect_options`,
     `security_zap`, `security_no_zap_handler`, `invalid_rep`,
     `proxy_terminate` and `poller`.
   - **An assertion looser than libzmq's**, which is yet to be tightened
     or explained: which events a server's monitor reports, and how many,
     in `security_curve` and `security_zap`; how often a client retries
-    in `monitor`; the non-blocking send in `spec_req`; the upper bound in
+    in `monitor`; the upper bound in
     `proxy_hwm`; `poller`'s case of waiting on nothing; and
     `pair_tcp_cap_net_admin`, which passes without the capability where
     libzmq's fails.

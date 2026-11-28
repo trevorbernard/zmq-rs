@@ -60,7 +60,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `request` sends and waits for the reply in one call, so REQ can't fall out of
 lockstep. REP's `recv` lends out a `Request` that must be answered before the
-next one can be received.
+next one can be received. `send` and `try_recv` are `request`'s two halves,
+for a loop that polls a REQ among other sockets while its reply is awaited.
 
 ```rust
 use std::thread;
@@ -257,8 +258,8 @@ stay and which are to go, is in
 - ROUTER `send` fails for an unknown routing id, as with libzmq's
   `ROUTER_MANDATORY`. Ignoring `try_send`'s error drops the message, which is
   libzmq's default.
-- REQ's `request` fails with `RequestError::PeerGone` if the peer's
-  connection closes before it replies; libzmq waits forever.
+- REQ's `request`, and its `try_recv`, fail with `RequestError::PeerGone` if
+  the peer's connection closes before it replies; libzmq waits forever.
 - `Context::shutdown` is `zmq_ctx_shutdown` and `zmq_ctx_term` in one call,
   with a deadline: sends and receives on the context's sockets fail with
   `Terminated` (libzmq's `ETERM`) at once, waking threads blocked in them,
@@ -268,6 +269,10 @@ stay and which are to go, is in
   socket options. A send that times out hands the message back. REQ's
   `request_timeout` leaves the socket usable after a timeout, turning on
   request correlation to drop the late reply.
+- A REQ is always relaxed, as with libzmq's `REQ_RELAXED`: a `send` while a
+  reply is awaited abandons that request. It has no receive that waits for
+  a reply: `request` sends and waits, and `try_recv` takes a reply that a
+  poll of the socket found.
 - XPUB receives typed `XPubEvent`s rather than `0x01`/`0x00`-prefixed messages.
 - `ManualXPub` (`XPUB_MANUAL`) hands out a `SubscriptionRequest` per
   subscription, tied to the peer that sent it.

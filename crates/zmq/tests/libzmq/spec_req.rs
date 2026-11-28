@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::Duration;
 
-use zmq::{Context, Identity, Message, Rep, Req, RequestError, Router, RoutingId, SocketOptions};
+use zmq::{Context, Identity, Message, Rep, Req, Router, RoutingId, SocketOptions, TrySendError};
 use zmq_test_ports::free_endpoint;
 
 use crate::support::{FIVE, Requesting, SETTLE, msg, settle};
@@ -87,15 +87,17 @@ fn req_message_format_tcp() {
 }
 
 /// SHALL block on sending, or return a suitable error, when it has no
-/// connected peers. libzmq's REQ fails a send after its `ZMQ_SNDTIMEO`;
-/// here the whole request times out, and the socket stays usable.
+/// connected peers: a send that does not wait fails at once, and one
+/// that does after its `ZMQ_SNDTIMEO`.
 #[test]
 fn block_on_send_no_peers() {
     let context = Context::new().unwrap();
     let mut sc = context.socket::<Req>().unwrap();
+    let empty = || Message::new("");
+    assert_eq!(sc.try_send(empty()), Err(TrySendError::Full(empty())));
     assert_eq!(
-        sc.request_timeout(Message::new(""), Duration::from_millis(250)),
-        Err(RequestError::TimedOut)
+        sc.send_timeout(empty(), Duration::from_millis(250)),
+        Err(TrySendError::Full(empty()))
     );
 }
 

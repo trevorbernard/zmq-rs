@@ -67,7 +67,8 @@ pub struct Events {
 /// A socket type whose sockets can be waited on: they have
 /// [`events`](Socket::events), and a [file descriptor](Socket::fd) that
 /// says when to look at them. These are the types that can be
-/// [polled](crate::poll); REQ, PUB and RADIO are not among them.
+/// [polled](crate::poll), but for REQ, which has neither yet; nor have PUB
+/// and RADIO.
 pub trait ReportsEvents: SocketType + Sized {
     /// What the socket is ready for; registers `cx` for what it is not.
     #[doc(hidden)]
