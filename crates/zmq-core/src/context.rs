@@ -22,6 +22,7 @@ use zmtp::{
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 
+use crate::accept_queue::{Accepted, Accepting, accept_queue};
 use crate::io_thread::{
     ConnectPipes, ConnectRequest, IoCommand, IoThread, ListenRequest, SessionPipes,
 };
@@ -117,7 +118,7 @@ impl InprocRegistry {
 #[derive(Debug)]
 struct InprocBinding {
     end: InprocEnd,
-    connections: Writer<Connection>,
+    connections: Accepting,
 }
 
 /// A connection made before its name was bound. Its pipes already carry
@@ -559,7 +560,7 @@ impl Connection {
 /// A listener's accept queue, as a socket keeps it.
 #[derive(Debug)]
 pub(crate) struct AcceptQueue {
-    pub(crate) connections: Reader<Connection>,
+    pub(crate) connections: Accepted,
     /// For a listener an I/O thread serves: disconnects once the thread has
     /// closed it, freeing its address.
     pub(crate) closed: Option<mpsc::Receiver<()>>,
@@ -571,7 +572,7 @@ pub(crate) struct AcceptQueue {
 #[derive(Debug)]
 pub struct Listener {
     local_addr: SocketAddr,
-    connections: Reader<Connection>,
+    connections: Accepted,
     closed: mpsc::Receiver<()>,
 }
 
@@ -617,7 +618,7 @@ impl Listener {
 #[derive(Debug)]
 pub struct IpcListener {
     path: PathBuf,
-    connections: Reader<Connection>,
+    connections: Accepted,
     closed: mpsc::Receiver<()>,
 }
 
@@ -662,7 +663,7 @@ impl IpcListener {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[derive(Debug)]
 pub struct IpcAbstractListener {
-    connections: Reader<Connection>,
+    connections: Accepted,
     closed: mpsc::Receiver<()>,
 }
 
@@ -701,7 +702,7 @@ impl IpcAbstractListener {
 /// name.
 #[derive(Debug)]
 pub struct InprocListener {
-    connections: Reader<Connection>,
+    connections: Accepted,
 }
 
 impl InprocListener {
@@ -952,9 +953,9 @@ impl Context {
         cleanup: Option<IpcCleanup>,
         endpoint: String,
         config: ConnectionConfig,
-    ) -> (Reader<Connection>, mpsc::Receiver<()>) {
+    ) -> (Accepted, mpsc::Receiver<()>) {
         config.monitor.emit(&endpoint, EventKind::Listening);
-        let (writer, connections) = pipe(Hwm::Unlimited);
+        let (writer, connections) = accept_queue(config.socket_type);
         let (closing, closed) = mpsc::channel();
         self.io_thread()
             .send(IoCommand::Listen(Box::new(ListenRequest {
@@ -985,7 +986,7 @@ impl Context {
             ));
         }
         let end = InprocEnd::from(&config);
-        let (mut writer, connections) = pipe(Hwm::Unlimited);
+        let (mut writer, connections) = accept_queue(config.socket_type);
         for pending in registry.pending.remove(name).unwrap_or_default() {
             let mut server = pending.server;
             // Made before the bind, with only the connector's marks: each
@@ -1117,12 +1118,8 @@ impl Context {
     /// a handshake completes, a new [`Connection`] arrives on the returned
     /// queue, and it closes when that connection breaks. The queue's
     /// reader going away ends the session.
-    pub(crate) fn connect_immediate(
-        &self,
-        addr: Address,
-        config: ConnectionConfig,
-    ) -> Reader<Connection> {
-        let (writer, connections) = pipe(Hwm::Unlimited);
+    pub(crate) fn connect_immediate(&self, addr: Address, config: ConnectionConfig) -> Accepted {
+        let (writer, connections) = accept_queue(config.socket_type);
         self.io_thread()
             .send(IoCommand::Connect(Box::new(ConnectRequest {
                 addr,
@@ -1339,6 +1336,44 @@ mod tests {
         assert_eq!(seen.peer_identity, Frame::from("me"));
         let seen = client.peer().unwrap();
         assert_eq!(seen.peer_socket_type, Some(SocketType::Router));
+    }
+
+    /// A subscriber that comes, subscribes and goes, as `inproc` and `tcp`
+    /// bring it to a PUB that is never called.
+    fn subscribe(connection: &mut Connection) {
+        let subscription = zmtp::Subscription::Subscribe(Frame::from("topic"));
+        connection.tx.try_send(subscription.to_message()).unwrap();
+    }
+
+    #[test]
+    fn an_inproc_pub_never_called_forgets_the_subscribers_that_left() {
+        let context = Context::new().unwrap();
+        let listener = context
+            .bind_inproc("idle", config(SocketType::Pub))
+            .unwrap();
+        for _ in 0..1000 {
+            subscribe(&mut context.connect_inproc("idle", config(SocketType::Sub)));
+        }
+        let waiting = listener.connections.waiting();
+        assert!(waiting < 100, "{waiting} of 1000 are kept");
+    }
+
+    #[test]
+    fn a_tcp_pub_never_called_forgets_the_subscribers_that_left() {
+        let context = Context::new().unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], 0));
+        let listener = context.bind(address, config(SocketType::Pub)).unwrap();
+        for _ in 0..300 {
+            let mut subscriber = context.connect(listener.local_addr(), config(SocketType::Sub));
+            subscribe(&mut subscriber);
+            let started = Instant::now();
+            while subscriber.peer().is_none() {
+                assert!(started.elapsed() < Duration::from_secs(5), "no handshake");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let waiting = listener.connections.waiting();
+        assert!(waiting < 150, "{waiting} of 300 are kept");
     }
 
     #[test]

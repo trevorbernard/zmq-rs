@@ -38,7 +38,8 @@ Files are under `crates/zmq-core/src/`.
 | `Context` | `context.rs` | Shared handle to N I/O threads; dropping the last clone stops and joins them | `ctx_t` |
 | `IoThread` | `io_thread.rs` | A `std` thread running `mio::Poll`, reached through a command channel plus a `mio::Waker` | `io_thread_t`, `mailbox_t` |
 | `IoCommand` | `io_thread.rs` | The thread's command type (`Connect`, `Listen`, `Shutdown`, `Stop`) | `command_t` |
-| `Listener` | `context.rs` | A bound port; accepted connections arrive through a pipe of `Connection`s | `tcp_listener_t` |
+| `Listener` | `context.rs` | A bound port; accepted connections arrive through an accept queue of `Connection`s | `tcp_listener_t` |
+| `Accepting`, `Accepted` | `accept_queue.rs` | The two ends of an accept queue: where connections wait for their socket to take them, and are forgotten if they leave first | none: libzmq attaches a pipe when its socket next runs |
 | `IpcListener` | `context.rs` | A bound `ipc://` path (Unix domain socket), served like a TCP listener; removes its socket file when it closes | `ipc_listener_t` |
 | `Stream` | `transport.rs` | A connection's byte stream, TCP or Unix domain socket; engines and sessions are the same for both | `tcp_connecter_t`, `ipc_connecter_t` |
 | `TcpTuning` | `transport.rs` | What a TCP socket is given before it connects or listens: type of service, device, busy polling (`ConnectionConfig::tcp`) | `tcp_open_socket` |
@@ -137,7 +138,15 @@ signal again for data it has already reported.
   succeeded, as in libzmq (`session_base_t::engine_ready`); peers that fail
   never appear. Accepted sessions stay on the listener's I/O thread for now.
 - Dropping the `Listener` closes the port: the accept queue's
-  `Writer::poll_closed` wakes the I/O thread when its reader goes away.
+  `Accepting::poll_closed` wakes the I/O thread when its other end goes
+  away.
+- A connection that waits in an accept queue is forgotten there if its
+  peer leaves before the socket takes it, so a socket that is never called
+  does not keep every peer it has had. Whoever queues a connection looks
+  for those, each time the queue has doubled since the last look. One
+  whose peer sent something stays until the socket has read it, as libzmq
+  delivers what a peer sent before it left; a PUB, PUSH, RADIO or SCATTER
+  hands its application nothing a peer sends, and forgets it regardless.
 
 ## Sockets
 
