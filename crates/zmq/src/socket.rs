@@ -965,8 +965,8 @@ impl<T: SocketType> Socket<T> {
     /// and its connections connecting, completing or failing handshakes,
     /// and disconnecting. Monitors hear events from when they are made, so
     /// make one before binding or connecting to hear everything.
-    pub fn monitor(&self) -> zmq_core::Monitor {
-        self.peers.monitor()
+    pub fn monitor(&self) -> crate::Monitor {
+        crate::Monitor::new(self.peers.monitor())
     }
 
     /// Binds `endpoint`, such as `tcp://*:5555`, `tcp://127.0.0.1:*`,

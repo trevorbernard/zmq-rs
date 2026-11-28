@@ -349,3 +349,136 @@ fn a_monitor_closes_with_its_socket_after_an_inproc_connect() {
     drop(socket);
     assert_closes(monitor);
 }
+
+const BRIEFLY: Duration = Duration::from_millis(100);
+
+/// A socket bound once, its monitor, and where it is bound: the monitor
+/// has one event to give, `Listening`.
+fn listening(context: &Context) -> (zmq::Socket<Pull>, Monitor, String) {
+    let mut socket = context.socket::<Pull>().unwrap();
+    let monitor = socket.monitor();
+    let bound = socket.bind(free_endpoint()).unwrap().to_string();
+    (socket, monitor, bound)
+}
+
+#[test]
+fn a_monitor_is_polled_with_sockets_until_an_event_waits() {
+    let context = Context::new().unwrap();
+    let mut socket = context.socket::<Pull>().unwrap();
+    let mut monitor = socket.monitor();
+    assert_eq!(
+        zmq::poll_timeout([monitor.readable(), socket.readable()], BRIEFLY),
+        Ok(None)
+    );
+    let bound = socket.bind(free_endpoint()).unwrap().to_string();
+    assert_eq!(
+        zmq::poll_timeout([monitor.readable(), socket.readable()], FIVE),
+        Ok(Some([true, false]))
+    );
+    let event = monitor.try_recv().unwrap().expect("readable");
+    assert_eq!((event.kind, event.endpoint), (EventKind::Listening, bound));
+    assert_eq!(monitor.try_recv(), Ok(None));
+}
+
+#[test]
+fn a_poll_wakes_for_an_event_that_comes_later() {
+    let context = Context::new().unwrap();
+    let mut socket = context.socket::<Pull>().unwrap();
+    let mut monitor = socket.monitor();
+    let binder = thread::spawn(move || {
+        thread::sleep(BRIEFLY);
+        socket.bind(free_endpoint()).unwrap();
+        socket
+    });
+    assert_eq!(
+        zmq::poll_timeout([monitor.readable()], FIVE),
+        Ok(Some([true]))
+    );
+    binder.join().unwrap();
+}
+
+/// A poll takes the event it finds, so each receive has to hand it over:
+/// it is the only one there is.
+#[test]
+fn every_receive_returns_the_event_a_poll_found() {
+    type Receive = fn(&mut Monitor) -> Option<Event>;
+    let receives: [(&str, Receive); 5] = [
+        ("try_recv", |monitor| monitor.try_recv().unwrap()),
+        ("recv", |monitor| monitor.recv().ok()),
+        ("recv_timeout", |monitor| {
+            monitor.recv_timeout(Duration::ZERO).unwrap()
+        }),
+        ("poll_recv", |monitor| {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            match monitor.poll_recv(&mut cx) {
+                std::task::Poll::Ready(event) => event.ok(),
+                std::task::Poll::Pending => None,
+            }
+        }),
+        ("recv_async", |monitor| {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            match std::pin::pin!(monitor.recv_async()).poll(&mut cx) {
+                std::task::Poll::Ready(event) => event.ok(),
+                std::task::Poll::Pending => None,
+            }
+        }),
+    ];
+    let context = Context::new().unwrap();
+    for (name, receive) in receives {
+        let (_socket, mut monitor, bound) = listening(&context);
+        // Twice: an event the poll took still counts.
+        for _ in 0..2 {
+            assert_eq!(
+                zmq::poll_timeout([monitor.readable()], FIVE),
+                Ok(Some([true])),
+                "{name}"
+            );
+        }
+        let event = receive(&mut monitor).unwrap_or_else(|| panic!("{name} found none"));
+        assert_eq!(
+            (event.kind, event.endpoint),
+            (EventKind::Listening, bound),
+            "{name}"
+        );
+        assert_eq!(
+            zmq::poll_timeout([monitor.readable()], Duration::ZERO),
+            Ok(None),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn events_come_in_order_whether_a_poll_took_one_or_not() {
+    let context = Context::new().unwrap();
+    let (mut socket, mut monitor, first) = listening(&context);
+    assert_eq!(zmq::poll([monitor.readable()]), Ok([true]));
+    let second = socket.bind(free_endpoint()).unwrap().to_string();
+    let endpoints: Vec<_> = (0..2)
+        .map(|_| monitor.recv_timeout(FIVE).unwrap().expect("two").endpoint)
+        .collect();
+    assert_eq!(endpoints, [first, second]);
+}
+
+/// Otherwise a loop that polls a monitor waits forever once its socket is
+/// gone.
+#[test]
+fn a_stopped_monitor_is_readable_and_its_receive_says_why() {
+    let context = Context::new().unwrap();
+    let (socket, mut monitor, _) = listening(&context);
+    drop(socket);
+    let started = Instant::now();
+    loop {
+        assert_eq!(
+            zmq::poll_timeout([monitor.readable()], FIVE),
+            Ok(Some([true]))
+        );
+        match monitor.try_recv() {
+            Ok(event) => assert!(event.is_some(), "readable"),
+            Err(zmq::MonitorStopped) => break,
+        }
+        assert!(started.elapsed() < FIVE, "still open");
+    }
+    assert_eq!(zmq::poll([monitor.readable()]), Ok([true]));
+    assert_eq!(monitor.try_recv(), Err(zmq::MonitorStopped));
+}

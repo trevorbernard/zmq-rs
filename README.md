@@ -148,7 +148,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 are is known only as the program runs. Each is borrowed only for the call,
 and one reported readable returns a message from its next `try_recv`. A
 file descriptor of the application's own waits with them, as
-`PollItem::fd_readable` or `fd_writable`. Only socket types that
+`PollItem::fd_readable` or `fd_writable`, and so does a socket's `Monitor`,
+as `Monitor::readable`. Only socket types that
 receive have `readable`, and only those whose sends can wait have
 `writable`.
 

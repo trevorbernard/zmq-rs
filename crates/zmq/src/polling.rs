@@ -18,14 +18,15 @@ use crate::socket::sealed::{Sealed, Terminates};
 use crate::wake_fd::WakeFd;
 use crate::{Terminated, wait};
 
-/// A socket or a file descriptor to [`poll`], and what to wait for. A
-/// socket's is made by
+/// A socket, a monitor or a file descriptor to [`poll`], and what to wait
+/// for. A socket's is made by
 /// [`Socket::readable`](crate::Socket::readable),
 /// [`Socket::writable`](crate::Socket::writable) and
 /// [`Socket::readable_and_writable`](crate::Socket::readable_and_writable),
+/// a monitor's by [`Monitor::readable`](crate::Monitor::readable),
 /// a descriptor's by [`fd_readable`](Self::fd_readable) and
 /// [`fd_writable`](Self::fd_writable);
-/// it borrows the socket or the descriptor only until the poll returns.
+/// it borrows what it waits on only until the poll returns.
 pub struct PollItem<'a> {
     target: Target<'a>,
 }
@@ -45,7 +46,7 @@ enum Target<'a> {
 
 type Shared<'a> = Rc<RefCell<&'a mut dyn PollBoth>>;
 
-/// A socket that can be polled until a receive would not wait.
+/// A socket or a monitor that can be polled until a receive would not wait.
 pub(crate) trait PollReadable: Terminates {
     /// Ready once a receive would return at once; registers `cx` if not.
     fn poll_readable(&mut self, cx: &mut Context<'_>) -> Poll<()>;

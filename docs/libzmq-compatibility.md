@@ -84,7 +84,7 @@ Divergences that stand.
 | `ZMQ_XPUB_MANUAL`, `ZMQ_XPUB_MANUAL_LAST_VALUE` | `ManualXPub`, `SubscriptionRequest` |
 | `zmq_ctx_term` blocks until every socket is closed; `zmq_ctx_shutdown` only unblocks | The context ends when its last handle and socket are dropped; `Context::shutdown(timeout)` does both with a deadline |
 | `zmq_proxy_steerable` takes a control socket | `ProxyControl` handle, with the same four commands |
-| `zmq_socket_monitor` gives an `inproc` endpoint | `Monitor` handle |
+| `zmq_socket_monitor` gives an `inproc` endpoint | `Monitor` handle, polled with sockets by `Monitor::readable` |
 | `zmq_poller_*` registers sockets with a poller, and waiting on none without a timeout fails with `EFAULT` | `zmq::poll` over a `Vec` of items made for each wait; an empty `Vec` panics, and an empty array does not compile |
 | A file descriptor that has failed or hung up has `ZMQ_POLLERR` in its `revents` | Reported ready, so that the next read or write meets the error |
 | `ZMQ_FD` is a number read with `zmq_getsockopt`, good until the socket is closed | `Socket::fd` gives a `SocketFd`, open for as long as it is held |
@@ -235,7 +235,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_msg_gets` | `Message::property` | Same; Gap for a draft socket's `Frame` and an XPUB's subscription events |
 | `zmq_msg_get (ZMQ_SRCFD)` | | Gap |
 | `zmq_msg_routing_id`, `zmq_msg_group` and their setters (d) | `ClientId`, `PeerId`, `Group` | Same |
-| `zmq_poll` over sockets | `zmq::poll`, `poll_timeout`, over an array or a `Vec` of items | Same; Gap: REQ and `Monitor` cannot be polled |
+| `zmq_poll` over sockets | `zmq::poll`, `poll_timeout`, over an array or a `Vec` of items | Same, and a `Monitor` with them (`Monitor::readable`); Gap: REQ cannot be polled |
 | `zmq_poll` over file descriptors | `PollItem::fd_readable`, `fd_writable`, with sockets in one `poll` | Same; Verified for a readable one (`crates/zmq/tests/libzmq/zmq_poll_fd.rs`); Exception (API shape) for `ZMQ_POLLERR`; Gap: `ZMQ_POLLPRI` |
 | `zmq_ppoll` | | Gap |
 | `zmq_poller_*` (d), with `zmq_poller_fd` and `_add_fd` | `zmq::poll`, `poll_timeout` over a `Vec`, file descriptors among its items | Exception (API shape); Gap: `zmq_poller_fd` |

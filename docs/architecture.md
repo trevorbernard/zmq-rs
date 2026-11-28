@@ -309,6 +309,10 @@ to ZMTP 3.x peers.
 makes or accepts shares its `ConnectionConfig::monitor` sink, so sessions
 and listeners on the I/O threads report straight to the socket's
 monitors; binding reports from the socket's thread.
+The `zmq` crate's `Monitor` wraps `zmq-core`'s (`crates/zmq/src/monitor.rs`)
+so that it is polled with sockets: `readable` keeps the event it finds
+for the next receive, as a socket's does, and reports a stopped monitor
+too.
 
 - `Listening`, `BindFailed`, `Accepted`, `AcceptFailed` and a listener's
   `Closed` come from listeners, and carry the bound endpoint, as do the events of the

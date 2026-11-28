@@ -129,6 +129,7 @@ struct ReadmeDoctests;
 mod draft;
 mod endpoint;
 mod events;
+mod monitor;
 mod options;
 mod polling;
 mod proxy;
@@ -143,6 +144,7 @@ use std::time::Duration;
 pub use draft::{Channel, Client, ClientId, Dish, Gather, Peer, PeerId, Radio, Scatter, Server};
 pub use endpoint::{Endpoint, Error, ToEndpoint};
 pub use events::{Events, ReportsEvents, SocketFd};
+pub use monitor::Monitor;
 pub use options::{InvalidRoutingId, RoutingId, SocketOptions, SocksProxy};
 pub use polling::{PollItem, PollItems, poll, poll_timeout};
 pub use proxy::{Capture, Count, Proxy, ProxyControl, ProxyEnd, ProxyStatistics, SideStatistics};
@@ -158,8 +160,8 @@ pub use socket::{HearsDisconnects, HearsHiccups, SendsHello};
 #[doc(inline)]
 pub use zmq_core::{
     Authenticator, Event, EventKind, HandshakeFailure, Heartbeat, Linger, MessageProperties,
-    Monitor, MonitorStopped, ProtocolError, ProtocolErrorKind, Reconnect, ReplyError, Security,
-    SendError, ShutdownTimedOut, TcpKeepalive, Verbosity, XPubEvent, ZapResponder,
+    MonitorStopped, ProtocolError, ProtocolErrorKind, Reconnect, ReplyError, Security, SendError,
+    ShutdownTimedOut, TcpKeepalive, Verbosity, XPubEvent, ZapResponder,
 };
 #[cfg(feature = "draft")]
 #[doc(inline)]
