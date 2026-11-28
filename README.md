@@ -227,8 +227,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 On the two machines in [docs/benchmarks.md](docs/benchmarks.md), measured
 as libzmq's own `perf/` tools measure, throughput is ahead of libzmq's or
-level everywhere but ipc at 64 KiB on an M1 (0.80), and latency is lower
-everywhere but tcp at 256 B on a Xeon (0.90). Small messages gain most:
+level everywhere but ipc at 64 KiB on an M1 (0.80) and inproc at 256 B on a
+Xeon (0.91), and latency is lower everywhere. Small messages gain most:
 [why](docs/benchmarks.md#why-we-are-ahead-at-8-b-over-tcp), profiled.
 
 The library can't choose its own optimization settings: the application's
@@ -296,7 +296,7 @@ The full list is in
 - **Against libzmq 2.2, 3.2 and 4.1,** which speak ZMTP 1.0, 2.0 and
   3.0, as separate processes the Nix dev shell builds
   (`just test-legacy`).
-- **libzmq's own regression tests,** 80 of its 139 ported, the rest listed
+- **libzmq's own regression tests,** 82 of its 139 ported, the rest listed
   with why (`crates/zmq/tests/libzmq`).
 - **Property tests against models:** subscription matching, XPUB events,
   ROUTER routing, pipes, the codec and handshakes.
@@ -331,5 +331,6 @@ nix flake check    # tests, clippy, rustfmt, as Nix builds them
 | `zmq-core` | I/O threads, transports, sessions, socket patterns |
 | `zmq` | Public, type-safe API |
 | `tests/interop` | Interoperability tests and benchmarks against the reference libzmq |
+| `tests/ports` | Ports for the tests to bind, clear of the ones the system hands out |
 | `examples` | The ZeroMQ Guide's examples (`cargo run -p zguide --bin hwserver`) |
 | `fuzz` | cargo-fuzz targets for `zmtp`, outside the workspace (nightly) |

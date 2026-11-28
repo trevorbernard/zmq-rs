@@ -285,7 +285,7 @@ known to fall short of the bar:
   - a SOCKS proxy that asks for a user name and password
   - an option on any socket type but the one named in its row
 - **libzmq's tests, as ported** (`crates/zmq/tests/libzmq/`), read
-  against the Reference's on 2026-11-22. Of 81, 45 have every case and
+  against the Reference's on 2026-11-22. Of 82, 46 have every case and
   assert what libzmq's assert. The others, by what keeps them from it:
   - **Cases left out**, for a Gap, an Exclusion or the API's shape:
     `poller` (7 of 49), `security_zap` (12 of 30), `monitor` (3 of 10),

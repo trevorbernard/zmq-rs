@@ -23,7 +23,7 @@ comment names it and why: a copy of another test's body tells nothing.
 
 ## Not ported
 
-Of 139 tests, 81 are ported and these 58 are left out. Some of the
+Of 139 tests, 82 are ported and these 57 are left out. Some of the
 ported ones lack cases, for the same reasons: `poller`, `monitor`,
 `security_zap` and `radio_dish`.
 
