@@ -30,6 +30,7 @@ libc.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 proptest.workspace = true
+zmq-test-ports.workspace = true
 
 [lints]
 workspace = true

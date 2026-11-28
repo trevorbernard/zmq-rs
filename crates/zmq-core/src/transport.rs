@@ -349,10 +349,14 @@ impl Stream {
 
     /// Whether a non-blocking connect has completed. Fails if it failed.
     pub(crate) fn finish_connect(&self) -> io::Result<bool> {
-        let (error, connected) = match self {
-            Self::Tcp(stream) => (stream.take_error()?, stream.peer_addr().map(drop)),
+        // The peer is asked for before the error. A connection can fail
+        // between the two, and of one that has, macOS says `EINVAL` for
+        // its peer where Linux says `ENOTCONN`: asked for second, the
+        // error is there to say why.
+        let (connected, error) = match self {
+            Self::Tcp(stream) => (stream.peer_addr().map(drop), stream.take_error()?),
             #[cfg(unix)]
-            Self::Unix(stream) => (stream.take_error()?, stream.peer_addr().map(drop)),
+            Self::Unix(stream) => (stream.peer_addr().map(drop), stream.take_error()?),
         };
         if let Some(err) = error {
             return Err(err);
@@ -677,6 +681,31 @@ mod tests {
             0,
             "end of stream"
         );
+    }
+
+    /// A refusal can arrive between the two things `finish_connect` asks
+    /// the socket. macOS then says `EINVAL` of the peer, which is not a
+    /// refusal and was retried where `ReconnectStop` says not to.
+    #[test]
+    fn a_refused_connection_fails_as_refused_whenever_it_is_asked_about() {
+        let addr = zmq_test_ports::free_port();
+        for attempt in 0..200 {
+            let err = match connect_tcp(None, addr, &TcpTuning::default()).map(Stream::Tcp) {
+                Err(err) => err,
+                Ok(stream) => loop {
+                    match stream.finish_connect() {
+                        Ok(false) => {}
+                        Ok(true) => panic!("connected to a port nothing listens on"),
+                        Err(err) => break err,
+                    }
+                },
+            };
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::ConnectionRefused,
+                "attempt {attempt}: {err}"
+            );
+        }
     }
 
     #[test]

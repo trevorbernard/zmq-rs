@@ -1272,6 +1272,7 @@ dependencies = [
  "socket2",
  "zeroize",
  "zmq-pipe",
+ "zmq-test-ports",
  "zmtp",
 ]
 
