@@ -11,17 +11,24 @@ fn socket_addr() -> impl Strategy<Value = SocketAddr> {
     prop_oneof![
         (any::<[u8; 4]>(), any::<u16>())
             .prop_map(|(ip, port)| SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(ip), port))),
-        (any::<[u16; 8]>(), any::<u16>(), any::<u32>(), interface()).prop_map(
+        (ipv6(), any::<u16>(), any::<u32>(), interface()).prop_map(
             |(ip, port, flowinfo, scope_id)| {
-                SocketAddr::V6(SocketAddrV6::new(
-                    Ipv6Addr::from(ip),
-                    port,
-                    flowinfo,
-                    scope_id,
-                ))
+                SocketAddr::V6(SocketAddrV6::new(ip, port, flowinfo, scope_id))
             }
         ),
     ]
+}
+
+/// An IPv6 address. The system resolver parses a scoped one, and macOS's
+/// takes the second group of a link-local address, `fe80::/10`, for a scope
+/// id embedded there and clears it, so none is generated with one.
+fn ipv6() -> impl Strategy<Value = Ipv6Addr> {
+    any::<[u16; 8]>().prop_map(|mut groups| {
+        if groups[0] & 0xffc0 == 0xfe80 {
+            groups[1] = 0;
+        }
+        Ipv6Addr::from(groups)
+    })
 }
 
 /// A scope id: an interface index, small in practice. The system resolver
