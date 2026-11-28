@@ -12,6 +12,7 @@
 //! stability promise: any release may break its API. Depend on `zmq`, which
 //! re-exports what applications need.
 
+mod accept_queue;
 mod context;
 mod engine;
 mod fair_queue;

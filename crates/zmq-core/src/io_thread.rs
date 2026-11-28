@@ -16,6 +16,7 @@ use mio::{Events, Interest, Token};
 use zmq_pipe::{Reader, Writer};
 use zmtp::Message;
 
+use crate::accept_queue::Accepting;
 use crate::context::{PeerSlot, message_pipe};
 use crate::engine::{Engine, EngineError, Pipes};
 use crate::reconnect::Retry;
@@ -60,14 +61,14 @@ pub(crate) enum ConnectPipes {
     Now(SessionPipes),
     /// New pipes for each completed handshake, delivered here
     /// (`ZMQ_IMMEDIATE`).
-    Immediate(Writer<Connection>),
+    Immediate(Accepting),
 }
 
 /// A bound listener to serve, and where to deliver accepted connections.
 pub(crate) struct ListenRequest {
     pub(crate) listener: StreamListener,
     pub(crate) config: ConnectionConfig,
-    pub(crate) connections: Writer<Connection>,
+    pub(crate) connections: Accepting,
     /// What to remove once the listener closes.
     pub(crate) cleanup: Option<IpcCleanup>,
     /// The bound endpoint, for monitor events.
@@ -844,7 +845,7 @@ impl SessionPipes {
 /// A `ZMQ_IMMEDIATE` session's way to the socket.
 struct Immediate {
     /// Where each established connection's pipes go.
-    connections: Writer<Connection>,
+    connections: Accepting,
     /// The socket's ends of the current pipes, until the handshake on them
     /// completes.
     pending: Option<Connection>,
@@ -1003,7 +1004,7 @@ impl Session {
 struct ListenerEntry {
     listener: StreamListener,
     config: ConnectionConfig,
-    connections: Writer<Connection>,
+    connections: Accepting,
     /// Dropped with the entry, removing an `ipc://` socket's file.
     _cleanup: Option<IpcCleanup>,
     /// The bound endpoint, for monitor events.

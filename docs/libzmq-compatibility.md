@@ -61,6 +61,7 @@ Divergences that stand.
 | An XSUB that leaves a cancel out of the end of a message it sends leaves the message unfinished, and the next is joined to it | Sends the frames that are left as a whole message |
 | A PAIR holds a departed peer's place until the application has read what it sent, and turns away a peer that arrives meanwhile, whose messages are lost | Frees the place when the departed peer's session ends, so the newcomer is let in; both deliver the departed peer's messages (`tests/interop/tests/pair.rs`) |
 | With `ZMQ_RECONNECT_STOP_AFTER_DISCONNECT`, once any endpoint is disconnected, no `ipc` endpoint that refuses is retried again, the ones still connected to included. Without it, a disconnected endpoint is retried until its socket is next called | No such flag: the disconnected endpoint alone stops being retried, at once (`tests/interop/tests/reconnect.rs`) |
+| A bound socket that is never called keeps every peer that connected and left, about 13 KB each over `inproc`, and `zmq_socket` fails once their descriptors run out (libzmq#4286, #1256, #4189) | Forgets a peer that left before the socket took it in, unless it sent something the socket has yet to read |
 | Aborts on a `ZMQ_CONNECT_ROUTING_ID` already in use | `Error::RoutingIdInUse` |
 | Aborts on a peer's group name over 255 octets | Disconnects the peer |
 | Aborts if `ZMQ_TOS` or `ZMQ_BUSY_POLL` cannot be set | Ignores the failure |
