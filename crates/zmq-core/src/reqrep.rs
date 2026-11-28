@@ -120,8 +120,10 @@ impl Requester {
         body: Message,
         cx: &mut TaskContext<'_>,
     ) -> Result<Outstanding, Message> {
-        // Left from the last request's peer: none of it answers this one.
+        // Nothing that waits answers this request: libzmq's REQ too discards
+        // all of it as it sends one.
         self.from_asked.clear();
+        self.replies.drain(peers, |_, _| {});
         let id = self
             .correlate
             .then(|| self.next_id.wrapping_add(1).to_be_bytes());
@@ -356,6 +358,26 @@ mod tests {
             requester.poll_reply(&mut peers, &second, &mut cx),
             Poll::Ready(Ok(msg("reply 2"))),
             "the intruder's earlier message was discarded"
+        );
+    }
+
+    #[test]
+    fn what_a_peer_sent_before_a_request_does_not_answer_it() {
+        let (a, mut sa) = connection(10);
+        let mut peers = list(vec![a]);
+        let mut requester = Requester::default();
+        let (_, waker) = waker();
+        let mut cx = TaskContext::from_waker(&waker);
+        sa.to_socket.try_send(frames(&["", "early"])).unwrap();
+        let asked = requester.poll_send(&mut peers, msg("1"), &mut cx).unwrap();
+        assert_eq!(
+            requester.poll_reply(&mut peers, &asked, &mut cx),
+            Poll::Pending
+        );
+        sa.to_socket.try_send(frames(&["", "reply"])).unwrap();
+        assert_eq!(
+            requester.poll_reply(&mut peers, &asked, &mut cx),
+            Poll::Ready(Ok(msg("reply")))
         );
     }
 
