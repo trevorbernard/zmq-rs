@@ -251,7 +251,10 @@ that stands in the same slots as a blocked thread's or a task's.
 socket not ready, having emptied the descriptor first, which makes it edge
 triggered as `ZMQ_FD` is. A pipe wakes only a reader that waits, so the
 descriptor is written when a socket turns readable and not for each
-message, and a socket never asked for one pays nothing. `zmq::poll` parks
+message, and a socket never asked for one pays nothing. A REQ's send
+registers it for the reply, which nothing could wait for before the
+request. A `Monitor` has one the same way, and its `try_recv` is the look
+that empties it. `zmq::poll` parks
 the thread unless an item is a file descriptor; then it waits in `poll(2)`,
 on a wake descriptor of the thread's beside the items'.
 

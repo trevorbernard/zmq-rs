@@ -482,3 +482,83 @@ fn a_stopped_monitor_is_readable_and_its_receive_says_why() {
     assert_eq!(zmq::poll([monitor.readable()]), Ok([true]));
     assert_eq!(monitor.try_recv(), Err(zmq::MonitorStopped));
 }
+
+/// Whether `fd` turns readable within `timeout`, as an event loop would
+/// find it.
+fn readable_within(fd: &zmq::SocketFd, timeout: Duration) -> bool {
+    use std::os::fd::AsFd;
+
+    let item = zmq::PollItem::fd_readable(fd.as_fd()).unwrap();
+    zmq::poll_timeout([item], timeout).unwrap().is_some()
+}
+
+fn signalled(fd: &zmq::SocketFd) -> bool {
+    readable_within(fd, FIVE)
+}
+
+fn quiet(fd: &zmq::SocketFd) -> bool {
+    !readable_within(fd, BRIEFLY)
+}
+
+#[test]
+fn a_monitor_s_new_descriptor_is_readable_until_the_monitor_is_looked_at() {
+    use std::os::fd::AsRawFd;
+
+    let context = Context::new().unwrap();
+    let socket = context.socket::<Pull>().unwrap();
+    let mut monitor = socket.monitor();
+    let fd = monitor.fd().unwrap();
+    assert_eq!(monitor.fd().unwrap().as_raw_fd(), fd.as_raw_fd());
+    assert!(signalled(&fd));
+    assert_eq!(monitor.try_recv(), Ok(None));
+    assert!(quiet(&fd));
+}
+
+#[test]
+fn an_event_makes_a_monitor_s_descriptor_readable() {
+    let context = Context::new().unwrap();
+    let mut socket = context.socket::<Pull>().unwrap();
+    let mut monitor = socket.monitor();
+    let fd = monitor.fd().unwrap();
+    assert_eq!(monitor.try_recv(), Ok(None));
+    assert!(quiet(&fd));
+
+    for round in 0..3 {
+        let bound = socket.bind(free_endpoint()).unwrap().to_string();
+        assert!(signalled(&fd), "round {round}");
+        let event = monitor.try_recv().unwrap().expect("signalled");
+        assert_eq!((event.kind, event.endpoint), (EventKind::Listening, bound));
+        // Quiet only once the monitor has been found with no more.
+        assert_eq!(monitor.try_recv(), Ok(None), "round {round}");
+        assert!(quiet(&fd), "round {round}");
+    }
+}
+
+/// Otherwise a loop that waits on the descriptor waits forever once the
+/// socket is gone.
+#[test]
+fn a_monitor_that_stops_makes_its_descriptor_readable() {
+    let context = Context::new().unwrap();
+    let socket = context.socket::<Pull>().unwrap();
+    let mut monitor = socket.monitor();
+    let fd = monitor.fd().unwrap();
+    assert_eq!(monitor.try_recv(), Ok(None));
+    assert!(quiet(&fd));
+
+    drop(socket);
+    assert!(signalled(&fd));
+    assert_eq!(monitor.try_recv(), Err(zmq::MonitorStopped));
+}
+
+#[test]
+fn an_event_a_poll_took_is_received_with_a_descriptor_too() {
+    let context = Context::new().unwrap();
+    let (_socket, mut monitor, bound) = listening(&context);
+    let _fd = monitor.fd().unwrap();
+    assert_eq!(
+        zmq::poll_timeout([monitor.readable()], FIVE),
+        Ok(Some([true]))
+    );
+    let event = monitor.try_recv().unwrap().expect("readable");
+    assert_eq!((event.kind, event.endpoint), (EventKind::Listening, bound));
+}

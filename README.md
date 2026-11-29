@@ -182,7 +182,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 An event loop of another kind, one that waits on file descriptors, takes a
 socket's from `Socket::fd` and looks at `Socket::events` when it turns
-readable, as with libzmq's `ZMQ_FD` and `ZMQ_EVENTS`.
+readable, as with libzmq's `ZMQ_FD` and `ZMQ_EVENTS`. Every socket type has
+both, and a `Monitor` has an `fd`.
 
 ### Security: CURVE with an authenticator
 

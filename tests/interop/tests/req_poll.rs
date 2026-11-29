@@ -4,10 +4,11 @@
 //! step. Each case runs with a REQ and a ROUTER of libzmq's and with a
 //! pair of ours, and expects the same of both.
 
+use std::os::fd::{AsFd, BorrowedFd};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use zmq::{Context, Hwm, Message, Req, Router, RoutingId, SocketOptions};
+use zmq::{Context, Hwm, Message, PollItem, Req, Router, RoutingId, SocketOptions};
 use zmq_interop::libzmq::{self, Kind, Socket, option};
 
 const FIVE: Duration = Duration::from_secs(5);
@@ -44,6 +45,10 @@ trait Pair {
     fn new(name: &str, tiny: bool) -> Self;
     fn connect(&mut self);
     fn events(&mut self) -> Events;
+    /// The REQ's events as it says them itself: `ZMQ_EVENTS`.
+    fn looked_at(&mut self) -> Events;
+    /// Whether the REQ's file descriptor turns readable within `timeout`.
+    fn fd_readable_within(&mut self, timeout: Duration) -> bool;
     /// Sends a request if there is room for it, and says whether it did.
     fn send(&mut self, body: &str) -> bool;
     /// The reply, if the REQ has one to give.
@@ -94,6 +99,14 @@ impl Pair for Theirs {
             readable: events & POLLIN != 0,
             writable: events & POLLOUT != 0,
         }
+    }
+
+    fn looked_at(&mut self) -> Events {
+        self.events()
+    }
+
+    fn fd_readable_within(&mut self, timeout: Duration) -> bool {
+        readable_within(self.req.fd(), timeout)
     }
 
     fn send(&mut self, body: &str) -> bool {
@@ -167,6 +180,19 @@ impl Pair for Ours {
         Events { readable, writable }
     }
 
+    fn looked_at(&mut self) -> Events {
+        let events = self.req.events().unwrap();
+        Events {
+            readable: events.readable,
+            writable: events.writable,
+        }
+    }
+
+    fn fd_readable_within(&mut self, timeout: Duration) -> bool {
+        let fd = self.req.fd().unwrap();
+        readable_within(fd.as_fd(), timeout)
+    }
+
     fn send(&mut self, body: &str) -> bool {
         self.req.try_send(body.to_owned()).is_ok()
     }
@@ -193,6 +219,11 @@ impl Pair for Ours {
             .send(peer, Message::try_from(reply).unwrap())
             .unwrap();
     }
+}
+
+fn readable_within(fd: BorrowedFd<'_>, timeout: Duration) -> bool {
+    let item = PollItem::fd_readable(fd).unwrap();
+    zmq::poll_timeout([item], timeout).unwrap().is_some()
 }
 
 /// Waits until the REQ's events are `wanted`, failing after five seconds.
@@ -331,4 +362,31 @@ fn a_send_refused_for_want_of_room_abandons_the_request_before_it() {
         assert_eq!(pair.reply(), None, "{who}");
     }
     with_both!(case, true);
+}
+
+/// The REQ's file descriptor, `ZMQ_FD`, waited on as an event loop does.
+/// The reply makes it readable though the REQ's events were not looked at
+/// since the request was sent.
+#[test]
+fn a_req_s_descriptor_turns_readable_for_its_reply() {
+    fn case(pair: &mut impl Pair, who: &str) {
+        pair.connect();
+        // Looked at until the connection is made and nothing is left to
+        // say.
+        while pair.fd_readable_within(BRIEFLY) {
+            pair.looked_at();
+        }
+        assert_eq!(pair.looked_at(), WRITABLE, "{who}");
+
+        assert!(pair.send("ask"), "{who}");
+        assert!(!pair.fd_readable_within(BRIEFLY), "{who}: not answered");
+        assert_eq!(pair.asked(), b"ask", "{who}");
+        pair.answer("reply");
+        assert!(pair.fd_readable_within(FIVE), "{who}");
+        assert_eq!(pair.looked_at(), BOTH, "{who}");
+        assert_eq!(pair.reply().as_deref(), Some(&b"reply"[..]), "{who}");
+        assert_eq!(pair.looked_at(), WRITABLE, "{who}");
+        assert!(!pair.fd_readable_within(BRIEFLY), "{who}: taken");
+    }
+    with_both!(case, false);
 }

@@ -93,3 +93,54 @@ fn we_make_our_descriptor_readable_when_the_events_change() {
     assert!(signalled(fd));
     assert!(pull.events().unwrap().readable);
 }
+
+/// libzmq's `ZMQ_POLLOUT`.
+const POLLOUT: i32 = 2;
+
+/// A socket that only publishes says the same whether or not anyone
+/// listens: it can send, and has nothing to receive.
+#[test]
+fn a_pub_is_writable_and_never_readable_with_subscribers_or_none() {
+    let context = zmq_interop::libzmq::Context::new();
+    let publisher = Socket::in_context(&context, Kind::Pub);
+    assert_eq!(publisher.events(), POLLOUT, "libzmq, no subscriber");
+    publisher.bind("inproc://pub-events");
+    let subscriber = Socket::in_context(&context, Kind::Sub);
+    subscriber.subscribe(b"");
+    subscriber.connect_str("inproc://pub-events");
+    publisher.send(&[b"news"]).unwrap();
+    assert_eq!(subscriber.recv().unwrap(), [b"news"]);
+    assert_eq!(publisher.events(), POLLOUT, "libzmq, a subscriber");
+
+    let writable = zmq::Events {
+        readable: false,
+        writable: true,
+    };
+    let context = Context::new().unwrap();
+    let mut publisher = context.socket::<zmq::Pub>().unwrap();
+    assert_eq!(publisher.events(), Ok(writable), "ours, no subscriber");
+    publisher.bind("inproc://pub-events").unwrap();
+    let mut subscriber = context.socket::<zmq::Sub>().unwrap();
+    subscriber.subscribe("");
+    subscriber.connect("inproc://pub-events").unwrap();
+    assert_eq!(publisher.send("news"), Ok(1));
+    assert_eq!(publisher.events(), Ok(writable), "ours, a subscriber");
+}
+
+#[cfg(feature = "draft")]
+#[test]
+fn a_radio_is_writable_and_never_readable() {
+    if !zmq_interop::libzmq::has_drafts() {
+        return;
+    }
+    let radio = Socket::new(Kind::Radio);
+    assert_eq!(radio.events(), POLLOUT, "libzmq");
+
+    let context = Context::new().unwrap();
+    let mut radio = context.socket::<zmq::Radio>().unwrap();
+    let writable = zmq::Events {
+        readable: false,
+        writable: true,
+    };
+    assert_eq!(radio.events(), Ok(writable), "ours");
+}

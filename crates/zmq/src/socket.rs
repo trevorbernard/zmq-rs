@@ -506,6 +506,7 @@ impl WaitsForRoom for Req {
         match requester.poll_send(socket.peers.list_mut(), body, cx) {
             Ok(outstanding) => {
                 *awaited = Some(outstanding);
+                socket.watch_for_reply();
                 Poll::Ready(())
             }
             Err(body) => {
@@ -2052,6 +2053,10 @@ impl Socket<Req> {
     /// [`set_correlation`](Self::set_correlation). So the socket is
     /// [`writable`](Self::writable) whenever a peer has room, a reply
     /// awaited or not.
+    ///
+    /// With a [file descriptor](Self::fd), the reply makes it readable
+    /// though the socket's [`events`](Self::events) were not looked at
+    /// since the request was sent, as libzmq's does.
     pub fn send(&mut self, request: impl Into<Message>) -> Result<(), Terminated> {
         self.send_message(request.into())
     }
@@ -2093,6 +2098,19 @@ impl Socket<Req> {
             Ok(Some(reply)) => RequestError::from_poll(Ok(reply)).map(Some),
             Ok(None) => Ok(None),
             Err(Terminated) => Err(RequestError::Terminated),
+        }
+    }
+
+    /// With a file descriptor, has the reply to the request just sent make
+    /// it readable, as libzmq's does: until the request there was nothing
+    /// to wait for, whatever the socket's events were last seen to be.
+    fn watch_for_reply(&mut self) {
+        let Some(signal) = self.signal.clone() else {
+            return;
+        };
+        let mut cx = TaskContext::from_waker(&signal.waker);
+        if self.poll_readable(&mut cx).is_ready() {
+            signal.waker.wake_by_ref();
         }
     }
 

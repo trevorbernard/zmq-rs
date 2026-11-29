@@ -3,27 +3,24 @@
 //! the last one's reply, and drops that reply when it comes.
 //!
 //! A zmq-rs REQ is always relaxed. libzmq's blocking receive of a reply is
-//! a poll of the REQ and a `try_recv`, and its `ZMQ_EVENTS` what a poll
-//! that does not wait reports.
+//! a poll of the REQ and a `try_recv`.
 
-use std::time::Duration;
-
-use zmq::{Context, Message, Rep, Req, Router, Socket};
+use zmq::{Context, Events, Message, Rep, Req, Router, Socket};
 use zmq_test_ports::free_endpoint;
 
 use crate::support::{FIVE, msg, settle};
 
 const SERVICES: usize = 5;
 
-/// libzmq's `ZMQ_POLLOUT` alone: `[readable, writable]`.
-const POLLOUT: [bool; 2] = [false, true];
+/// libzmq's `ZMQ_POLLOUT` alone.
+const POLLOUT: Events = Events {
+    readable: false,
+    writable: true,
+};
 
 /// libzmq's `get_events`.
-fn events(req: &mut Socket<Req>) -> [bool; 2] {
-    let (readable, writable) = req.readable_and_writable();
-    zmq::poll_timeout([readable, writable], Duration::ZERO)
-        .unwrap()
-        .unwrap_or_default()
+fn events(req: &mut Socket<Req>) -> Events {
+    req.events().unwrap()
 }
 
 /// libzmq's `s_recv_seq` on the REQ.

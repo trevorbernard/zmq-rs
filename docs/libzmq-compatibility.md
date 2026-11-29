@@ -85,7 +85,7 @@ Divergences that stand.
 | `ZMQ_XPUB_MANUAL`, `ZMQ_XPUB_MANUAL_LAST_VALUE` | `ManualXPub`, `SubscriptionRequest` |
 | `zmq_ctx_term` blocks until every socket is closed; `zmq_ctx_shutdown` only unblocks | The context ends when its last handle and socket are dropped; `Context::shutdown(timeout)` does both with a deadline |
 | `zmq_proxy_steerable` takes a control socket | `ProxyControl` handle, with the same four commands |
-| `zmq_socket_monitor` gives an `inproc` endpoint | `Monitor` handle, polled with sockets by `Monitor::readable` |
+| `zmq_socket_monitor` gives an `inproc` endpoint | `Monitor` handle, polled with sockets by `Monitor::readable` and waited on by `Monitor::fd`; its `try_recv` is the look that `ZMQ_EVENTS` is |
 | `zmq_poller_*` registers sockets with a poller, and waiting on none without a timeout fails with `EFAULT` | `zmq::poll` over a `Vec` of items made for each wait; an empty `Vec` panics, and an empty array does not compile |
 | A file descriptor that has failed or hung up has `ZMQ_POLLERR` in its `revents` | Reported ready, so that the next read or write meets the error |
 | `ZMQ_FD` is a number read with `zmq_getsockopt`, good until the socket is closed | `Socket::fd` gives a `SocketFd`, open for as long as it is held |
@@ -153,8 +153,8 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_SUBSCRIBE`, `ZMQ_UNSUBSCRIBE` | `subscribe`, `unsubscribe` | Same |
 | `ZMQ_SNDBUF`, `ZMQ_RCVBUF` | | Gap |
 | `ZMQ_RCVMORE` | | Exception (API shape) |
-| `ZMQ_FD` | `Socket::fd`, made when first asked for | Same; Verified (`poll_fd` in `crates/zmq/tests/libzmq/poller.rs`); Exception (API shape); Gap: REQ, PUB, RADIO and `Monitor` have none |
-| `ZMQ_EVENTS` | `Socket::events` | Same; `ZMQ_POLLIN` follows libzmq's step for step (`tests/interop/tests/socket_fd.rs`); Gap: REQ, PUB and RADIO have none |
+| `ZMQ_FD` | `Socket::fd` and `Monitor::fd`, made when first asked for | Same; Verified (`poll_fd` in `crates/zmq/tests/libzmq/poller.rs`; a REQ's, which its reply makes readable, in `tests/interop/tests/req_poll.rs`); Exception (API shape) |
+| `ZMQ_EVENTS` | `Socket::events` | Same; `ZMQ_POLLIN` follows libzmq's step for step, and a PUB's and a RADIO's events are libzmq's (`tests/interop/tests/socket_fd.rs`), as a REQ's are its relaxed REQ's (`tests/interop/tests/req_poll.rs`) |
 | `ZMQ_TYPE` | The type parameter | N/A |
 | `ZMQ_LINGER` | `SocketOptions::linger`, `set_linger` | Same |
 | `ZMQ_RECONNECT_IVL` | `Reconnect::Fixed`, `Reconnect::Never` | Same; Verified for 0 (`tests/interop/tests/reconnect.rs`) |

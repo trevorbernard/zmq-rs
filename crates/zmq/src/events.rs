@@ -9,7 +9,7 @@ use std::task::{Context, Waker};
 use crate::polling::{PollReadable, PollWritable};
 use crate::socket::sealed::Terminates;
 use crate::socket::{
-    Dealer, ManualXPub, Pair, Pull, Push, Receives, Rep, Router, Socket, SocketType, Sub,
+    Dealer, ManualXPub, Pair, Pub, Pull, Push, Receives, Rep, Req, Router, Socket, SocketType, Sub,
     Terminated, WaitsForRoom, XPub, XSub, noop,
 };
 use crate::wake_fd::WakeFd;
@@ -17,6 +17,8 @@ use crate::wake_fd::WakeFd;
 /// A socket's file descriptor, from [`Socket::fd`]: readable when the
 /// socket's [`events`](Socket::events) may have changed. It is for waiting
 /// on only, and is never to be read or written.
+/// A [`Monitor`](crate::Monitor) has one too, from
+/// [`Monitor::fd`](crate::Monitor::fd).
 ///
 /// It is the socket's and not borrowed from it, so that it can stay with
 /// an event loop while the socket is used. Clones are the same descriptor.
@@ -45,6 +47,22 @@ pub(crate) struct Signal {
 }
 
 impl Signal {
+    /// A new descriptor, readable until what it is for is first looked
+    /// at: nothing is registered to make it so before then.
+    pub(crate) fn new() -> io::Result<Self> {
+        let wake = Arc::new(WakeFd::new()?);
+        wake.signal();
+        Ok(Self {
+            fd: SocketFd(wake.clone()),
+            waker: Waker::from(wake),
+        })
+    }
+
+    /// The descriptor, to hand out.
+    pub(crate) fn fd(&self) -> SocketFd {
+        self.fd.clone()
+    }
+
     /// Empties the descriptor, so that only a later wake makes it
     /// readable.
     pub(crate) fn drain(&self) {
@@ -66,9 +84,7 @@ pub struct Events {
 
 /// A socket type whose sockets can be waited on: they have
 /// [`events`](Socket::events), and a [file descriptor](Socket::fd) that
-/// says when to look at them. These are the types that can be
-/// [polled](crate::poll), but for REQ, which has neither yet; nor have PUB
-/// and RADIO.
+/// says when to look at them. Every socket type is one.
 pub trait ReportsEvents: SocketType + Sized {
     /// What the socket is ready for; registers `cx` for what it is not.
     #[doc(hidden)]
@@ -119,6 +135,10 @@ reports_events! {
     // A reply goes through the request that `try_recv` lends out, so
     // between receives there is none to send.
     Rep: receives, never;
+    // Always relaxed: it may send while it awaits a reply.
+    Req: receives, has_room;
+    // libzmq's `dist_t::has_out` is always true, subscribers or none.
+    Pub: never, always;
 }
 
 #[cfg(feature = "draft")]
@@ -132,6 +152,7 @@ reports_events! {
     // libzmq's DISH is always writable, as an XSUB is, though it does not
     // send.
     crate::Dish: receives, always;
+    crate::Radio: never, always;
 }
 
 impl<T: ReportsEvents> Socket<T> {
@@ -186,17 +207,11 @@ impl<T: ReportsEvents> Socket<T> {
     /// left.
     pub fn fd(&mut self) -> io::Result<SocketFd> {
         if let Some(signal) = &self.signal {
-            return Ok(signal.fd.clone());
+            return Ok(signal.fd());
         }
-        let wake = Arc::new(WakeFd::new()?);
-        // Nothing is registered to make it readable until the socket is
-        // looked at.
-        wake.signal();
-        let fd = SocketFd(wake.clone());
-        self.signal = Some(Signal {
-            fd: fd.clone(),
-            waker: Waker::from(wake),
-        });
+        let signal = Signal::new()?;
+        let fd = signal.fd();
+        self.signal = Some(signal);
         Ok(fd)
     }
 

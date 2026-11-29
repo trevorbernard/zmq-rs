@@ -1,11 +1,13 @@
 //! A socket's events, received and polled as a socket's messages are:
 //! libzmq's `zmq_socket_monitor`.
 
+use std::io;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use zmq_core::{Event, MonitorStopped};
 
+use crate::events::{Signal, SocketFd};
 use crate::polling::{PollItem, PollReadable};
 use crate::socket::sealed::Terminates;
 
@@ -17,13 +19,16 @@ use crate::socket::sealed::Terminates;
 /// It receives as a socket does: `None` when nothing is waiting or the
 /// timeout ran out, and an error, [`MonitorStopped`], when nothing ever
 /// will be. It is [polled](crate::poll()) as one too, with
-/// [`readable`](Self::readable).
+/// [`readable`](Self::readable), and has a [file descriptor](Self::fd) as
+/// one has.
 #[derive(Debug)]
 pub struct Monitor {
     events: zmq_core::Monitor,
     /// What a poll for readability received, which the next receive
     /// returns.
     pending: Option<Event>,
+    /// Its file descriptor, once [`fd`](Self::fd) has made one.
+    signal: Option<Signal>,
 }
 
 impl Monitor {
@@ -31,14 +36,29 @@ impl Monitor {
         Self {
             events,
             pending: None,
+            signal: None,
         }
     }
 
     /// The next event, if one is waiting.
     pub fn try_recv(&mut self) -> Result<Option<Event>, MonitorStopped> {
-        match self.pending.take() {
-            Some(event) => Ok(Some(event)),
-            None => self.events.try_recv(),
+        if let Some(event) = self.pending.take() {
+            return Ok(Some(event));
+        }
+        let Some(signal) = &self.signal else {
+            return self.events.try_recv();
+        };
+        let mut cx = Context::from_waker(&signal.waker);
+        if let Poll::Ready(event) = self.events.poll_recv(&mut cx) {
+            return event.map(Some);
+        }
+        // Found with nothing to give, so the descriptor is emptied: only
+        // what follows is news. A wake since the poll is emptied with it,
+        // hence the second poll.
+        signal.drain();
+        match self.events.poll_recv(&mut cx) {
+            Poll::Ready(event) => event.map(Some),
+            Poll::Pending => Ok(None),
         }
     }
 
@@ -99,6 +119,54 @@ impl Monitor {
     /// ```
     pub fn readable(&mut self) -> PollItem<'_> {
         PollItem::readable(self)
+    }
+
+    /// The monitor's file descriptor, for an event loop that waits on
+    /// descriptors, as [`Socket::fd`](crate::Socket::fd) is a socket's and
+    /// as libzmq's monitor socket has a `ZMQ_FD`. It is made by the first
+    /// call, and every call returns the same one.
+    ///
+    /// It is edge-triggered, as a socket's is. It turns readable when an
+    /// event may be waiting and when the monitor stops, and once the
+    /// monitor is used it stays quiet until [`try_recv`](Self::try_recv)
+    /// has returned `None`. So a loop takes events until there are no
+    /// more before it waits. It starts readable, so that a loop that
+    /// waits first looks at the monitor once.
+    ///
+    /// ```
+    /// # use std::os::fd::AsFd;
+    /// # use zmq::{Context, EventKind, PollItem, Pull};
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let context = Context::new()?;
+    /// let mut jobs = context.socket::<Pull>()?;
+    /// let mut monitor = jobs.monitor();
+    /// let fd = monitor.fd()?;
+    /// jobs.bind("tcp://127.0.0.1:*")?;
+    /// let mut listening = false;
+    /// while !listening {
+    ///     // An event loop of your own waits on `fd` here, among its
+    ///     // other descriptors.
+    ///     zmq::poll([PollItem::fd_readable(fd.as_fd())?])?;
+    ///     while let Some(event) = monitor.try_recv()? {
+    ///         listening |= event.kind == EventKind::Listening;
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// If the descriptor cannot be made, as when the process has none
+    /// left.
+    pub fn fd(&mut self) -> io::Result<SocketFd> {
+        if let Some(signal) = &self.signal {
+            return Ok(signal.fd());
+        }
+        let signal = Signal::new()?;
+        let fd = signal.fd();
+        self.signal = Some(signal);
+        Ok(fd)
     }
 }
 
