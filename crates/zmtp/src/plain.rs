@@ -68,7 +68,7 @@ enum ServerState {
 #[derive(Debug)]
 #[must_use]
 pub enum PlainServerStep {
-    /// Ask the authenticator about `request`, then call
+    /// Ask the ZAP handler about `request`, then call
     /// [`PendingPlainAuthentication::reply`].
     Authenticate(PendingPlainAuthentication, ZapRequest),
     Established(Established),
@@ -209,7 +209,7 @@ impl PlainServer {
 }
 
 impl PendingPlainAuthentication {
-    /// Applies the authenticator's verdict: WELCOME on success, otherwise
+    /// Applies the ZAP handler's verdict: WELCOME on success, otherwise
     /// ERROR or a silent close.
     pub fn reply(self, reply: ZapReply, out: &mut Vec<u8>) -> Result<PlainServer, HandshakeError> {
         let authenticated = zap_verdict(reply, self.version, out)?;
@@ -572,12 +572,12 @@ mod tests {
         assert!(out.is_empty(), "nothing is sent until ZAP replies");
         assert_eq!(
             request,
-            ZapRequest {
-                domain: Frame::from("global"),
-                address: "127.0.0.1".to_owned(),
-                identity: Frame::from("srv"),
-                credentials: ZapCredentials::Plain(credentials()),
-            }
+            ZapRequest::new(
+                Frame::from("global"),
+                "127.0.0.1".to_owned(),
+                Frame::from("srv"),
+                ZapCredentials::Plain(credentials()),
+            )
         );
     }
 

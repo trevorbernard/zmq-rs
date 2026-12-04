@@ -50,7 +50,8 @@ Files are under `crates/zmq-core/src/`.
 | `Engine` | `engine.rs` | One connection over a `Stream`: greeting, handshake, then codecs, with partial-write buffering | `zmtp_engine_t` |
 | `Output` | `output.rs` | What an engine has yet to write; large payloads go from their own buffers | `encoder_base_t` |
 | `TokenWaker` | `io_thread.rs` | A pipe waker that queues its session or listener id once and wakes the event loop | `activate_read`, `activate_write` |
-| `Security`, `Authenticator` | `security.rs` | A connection's mechanism, and the server's check on each client | `mechanism_t`, ZAP |
+| `Security` | `security.rs` | A connection's mechanism, with its keys or credentials | `mechanism_t` |
+| `ZapHandler` | `context.rs` | Where a connection finds its context's ZAP handler, the socket bound at `inproc://zeromq.zap.01`, and gets a pipe pair to it | `session_base_t::zap_connect` |
 | `Monitor`, `Event` | `monitor.rs` | Typed events about a socket's listeners and connections | `zmq_socket_monitor` |
 
 Routing, one module per pattern, all built on `peers.rs` (the peers a socket talks to):
@@ -261,18 +262,22 @@ on a wake descriptor of the thread's beside the items'.
 ## Security
 
 `ConnectionConfig::security` (and `SocketOptions::security`) selects NULL,
-NULL with an `Authenticator` asked about each peer's address, a PLAIN client with its credentials, a PLAIN server with an
-`Authenticator`, a CURVE client with its key pair and the server's public
-key, or a CURVE server with its key pair and, optionally, an
-`Authenticator`. The engine runs the matching `zmtp` state machine after
-the greeting.
+a PLAIN client with its credentials, a PLAIN server, a CURVE client with
+its key pair and the server's public key, or a CURVE server with its key
+pair. The engine runs the matching `zmtp` state machine after the
+greeting.
 
-A PLAIN or CURVE server, or a NULL socket with an authenticator, hands each client's `ZapRequest` to its authenticator with a
-`ZapResponder`, then waits without reading further input. The authenticator
-may answer at once or later from any thread; answering wakes the session.
-A responder dropped unanswered counts as ZAP status 500, so a forgotten
-answer rejects the client rather than hanging the handshake. A closure
-`Fn(&ZapRequest) -> ZapReply` is an authenticator that answers at once.
+Who may connect is the ZAP handler's to say (RFC 27): a REP or ROUTER
+socket the application binds at `inproc://zeromq.zap.01`, one for a
+context. A server connection that has a client to ask about looks the
+name up (`ZapHandler::connect`), gets a pipe pair of its own to the
+handler, without limit either way, and sends the request. Then it waits
+for the reply on that pipe, which wakes the session. While it waits it
+reads its client only to learn that it has gone. A handler that has
+gone or never answers leaves the connection to its handshake timeout.
+`zap_domain` and `zap_enforce_domain` say when a mechanism asks, and what
+becomes of a client with no handler bound, by libzmq's rules; the
+engine's `start_mechanism` and `handshake_step` hold them.
 
 A failed authentication is a protocol error: the session ends without
 reconnecting, as in libzmq. The authenticated user id and metadata reach
@@ -335,7 +340,7 @@ too.
   attempt that fails before it has a socket, as on a host name that does
   not resolve, reports only the latter.
 - `HandshakeFailure` is `Authentication { status }` (300, 400 or 500, from
-  our authenticator, or from the server's ERROR for a client), `Protocol`
+  the ZAP handler, or from the server's ERROR for a client), `Protocol`
   with the typed error, or `NoDetail` for a broken connection or timeout.
 - Any number of monitors hear every event. Each holds up to 1000 unread
   events, then drops new ones, as libzmq's monitor socket does at its
@@ -524,7 +529,7 @@ a shared atomic and wakes the writer's waker.
 | 4a | `Peers`, load balancing and fair queuing; PUSH/PULL as typed sockets in `zmq` | done |
 | 4b | DEALER and ROUTER: identity routing and envelopes | done |
 | 4c | REQ and REP | done |
-| 5a | PLAIN on connections, with an `Authenticator` trait | done |
+| 5a | PLAIN on connections, authenticated through ZAP | done |
 | 5b | Heartbeats (ZMTP 3.1 PING/PONG) and the handshake deadline | done |
 | 5c | `inproc` | done |
 | 6a | PUB and SUB; subscriptions on the wire and replayed after reconnecting | done |

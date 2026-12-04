@@ -52,12 +52,12 @@ pub struct ServerConfig {
 impl ServerConfig {
     /// What ZAP is asked about a peer presenting `credentials`.
     pub(crate) fn zap_request(&self, credentials: ZapCredentials) -> ZapRequest {
-        ZapRequest {
-            domain: self.domain.clone(),
-            address: self.peer_address.clone(),
-            identity: Frame::copy_from_slice(self.identity.as_bytes()),
+        ZapRequest::new(
+            self.domain.clone(),
+            self.peer_address.clone(),
+            Frame::copy_from_slice(self.identity.as_bytes()),
             credentials,
-        }
+        )
     }
 }
 
@@ -175,12 +175,12 @@ impl NullHandshake {
         peer: &PeerGreeting,
     ) -> Result<(PendingNullAuthentication, ZapRequest), HandshakeError> {
         let version = require_zmtp_3(peer)?;
-        let request = ZapRequest {
-            domain: zap.domain,
-            address: zap.peer_address,
-            identity: Frame::copy_from_slice(identity.as_bytes()),
-            credentials: ZapCredentials::Null,
-        };
+        let request = ZapRequest::new(
+            zap.domain,
+            zap.peer_address,
+            Frame::copy_from_slice(identity.as_bytes()),
+            ZapCredentials::Null,
+        );
         let pending = PendingNullAuthentication {
             socket_type,
             identity: identity.clone(),

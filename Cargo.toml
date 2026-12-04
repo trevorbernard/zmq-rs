@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples", "tests/interop", "tests/ports"]
+members = ["crates/*", "examples", "tests/interop", "tests/ports", "tests/zap"]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -35,6 +35,7 @@ zmtp = { path = "crates/zmtp", version = "=0.1.0-dev" }
 zmq-pipe = { path = "crates/zmq-pipe", version = "=0.1.0-dev" }
 zmq-core = { path = "crates/zmq-core", version = "=0.1.0-dev" }
 zmq-test-ports = { path = "tests/ports" }
+zmq-test-zap = { path = "tests/zap" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

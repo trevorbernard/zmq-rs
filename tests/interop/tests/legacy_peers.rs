@@ -18,9 +18,10 @@ use std::time::{Duration, Instant};
 use zmq::{
     Context, Credential, Dealer, Identity, Keypair, Message, PlainCredentials, Pub, Pull, Push,
     Rep, Req, Router, RoutingId, Security, SocketOptions, Sub, XPub, XPubEvent, ZapCredentials,
-    ZapReply, ZapRequest,
+    ZapReply,
 };
 use zmq_test_ports::free_endpoint;
+use zmq_test_zap::ZapHandler;
 
 const FIVE: Duration = Duration::from_secs(5);
 
@@ -406,14 +407,9 @@ fn our_sub_gets_only_its_topic_from_an_old_pub(libzmq: Libzmq) {
 /// sends arrives.
 fn an_old_peer_is_refused_where_we_require_security(libzmq: Libzmq) {
     let context = Context::new().unwrap();
+    let _handler = ZapHandler::accepting(&context, "anyone");
     let mut pull = context
-        .socket_with::<Pull>(SocketOptions::new().security(Security::plain_server(
-            "",
-            |_: &ZapRequest| ZapReply::Ok {
-                user_id: zmq::Frame::from("anyone"),
-                metadata: zmq::Metadata::new(),
-            },
-        )))
+        .socket_with::<Pull>(SocketOptions::new().security(Security::PlainServer))
         .unwrap();
     let endpoint = pull.bind(free_endpoint()).unwrap().to_string();
     let Some(mut push) = Peer::start(libzmq, "PUSH", "connect", &endpoint, &[]) else {
@@ -504,6 +500,23 @@ fn subscriptions_cross_zmtp_3_0_as_messages() {
     assert_eq!(old_xpub.recv(), Some(Message::from(&b"\x01news"[..])));
 }
 
+/// A ZAP handler of ours that accepts everyone as `user_id`, and what it
+/// was shown.
+fn accept_all(
+    context: &Context,
+    user_id: &'static str,
+) -> (ZapHandler, mpsc::Receiver<ZapCredentials>) {
+    let (seen, shown) = mpsc::channel();
+    let handler = ZapHandler::serve(context, move |request| {
+        let _ = seen.send(request.credentials.clone());
+        ZapReply::Ok {
+            user_id: zmq::Frame::from(user_id),
+            metadata: zmq::Metadata::new(),
+        }
+    });
+    (handler, shown)
+}
+
 fn admin() -> PlainCredentials {
     PlainCredentials {
         username: Credential::new("admin").unwrap(),
@@ -533,18 +546,9 @@ fn plain_over_zmtp_3_0() {
     assert_eq!(pull.recv(), Some(message(&["to the old server"])));
 
     // Ours is the server.
-    let (seen, shown) = mpsc::channel();
-    let authenticator = move |request: &ZapRequest| {
-        let _ = seen.send(request.credentials.clone());
-        ZapReply::Ok {
-            user_id: zmq::Frame::from("admin"),
-            metadata: zmq::Metadata::new(),
-        }
-    };
+    let (_handler, shown) = accept_all(&context, "admin");
     let mut pull = context
-        .socket_with::<Pull>(
-            SocketOptions::new().security(Security::plain_server("", authenticator)),
-        )
+        .socket_with::<Pull>(SocketOptions::new().security(Security::PlainServer))
         .unwrap();
     let endpoint = pull.bind(free_endpoint()).unwrap().to_string();
     let mut push = Peer::start(
@@ -599,16 +603,9 @@ fn curve_over_zmtp_3_0() {
     assert_eq!(pull.recv(), Some(message(&["to the old server"])));
 
     // Ours is the server.
-    let (seen, shown) = mpsc::channel();
-    let authenticator = move |request: &ZapRequest| {
-        let _ = seen.send(request.credentials.clone());
-        ZapReply::Ok {
-            user_id: zmq::Frame::from("old"),
-            metadata: zmq::Metadata::new(),
-        }
-    };
+    let (_handler, shown) = accept_all(&context, "old");
     let secret = hex(client.secret().expose());
-    let ours = Security::curve_server_authenticated(server, "", authenticator);
+    let ours = Security::curve_server(server);
     let mut pull = context
         .socket_with::<Pull>(SocketOptions::new().security(ours))
         .unwrap();

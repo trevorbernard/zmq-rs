@@ -337,6 +337,11 @@ impl Decoder {
         self.filled = end;
     }
 
+    /// How many received octets `decode` has yet to take.
+    pub fn buffered(&self) -> usize {
+        self.filled + self.body.as_ref().map_or(0, Vec::len)
+    }
+
     /// Decodes the next message or command, or `None` if more input is needed.
     pub fn decode(&mut self) -> Result<Option<Incoming>, DecodeError> {
         if let Some(err) = &self.failed {

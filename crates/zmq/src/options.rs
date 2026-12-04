@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use zmq_core::{Heartbeat, Linger, MessageProperties, Reconnect, Security, TcpKeepalive};
 use zmq_pipe::Hwm;
-use zmtp::{Credential, Frame, Identity};
+use zmtp::{Credential, Frame, Identity, ZapDomain};
 
 use crate::Error;
 use crate::endpoint::{Target, connect_target};
@@ -49,6 +49,8 @@ pub struct SocketOptions {
     pub(crate) max_multipart_size: Option<u64>,
     pub(crate) message_properties: MessageProperties,
     pub(crate) security: Security,
+    pub(crate) zap_domain: ZapDomain,
+    pub(crate) zap_enforce_domain: bool,
     pub(crate) heartbeat: Option<Heartbeat>,
     pub(crate) tcp_keepalive: Option<TcpKeepalive>,
     pub(crate) backlog: u32,
@@ -74,6 +76,8 @@ impl Default for SocketOptions {
             max_multipart_size: None,
             message_properties: MessageProperties::default(),
             security: Security::default(),
+            zap_domain: ZapDomain::default(),
+            zap_enforce_domain: false,
             heartbeat: None,
             tcp_keepalive: None,
             backlog: 100,
@@ -182,6 +186,27 @@ impl SocketOptions {
     #[must_use]
     pub fn security(mut self, security: Security) -> Self {
         self.security = security;
+        self
+    }
+
+    /// The domain a server authenticates in (`ZMQ_ZAP_DOMAIN`), none by
+    /// default: what the ZAP handler, the REP or ROUTER socket bound at
+    /// `inproc://zeromq.zap.01` in the socket's context, is told with each
+    /// request. A NULL socket asks the handler only with a domain; see
+    /// [`Security`] for when each mechanism asks.
+    #[must_use]
+    pub fn zap_domain(mut self, domain: ZapDomain) -> Self {
+        self.zap_domain = domain;
+        self
+    }
+
+    /// Whether a peer is refused when the [domain](Self::zap_domain) calls
+    /// for the ZAP handler and none is bound (`ZMQ_ZAP_ENFORCE_DOMAIN`),
+    /// off by default: a NULL socket or a CURVE server then accepts it
+    /// unasked. With this set and no domain, a CURVE server asks nobody.
+    #[must_use]
+    pub fn zap_enforce_domain(mut self, enforce: bool) -> Self {
+        self.zap_enforce_domain = enforce;
         self
     }
 

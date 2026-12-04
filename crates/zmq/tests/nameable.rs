@@ -6,7 +6,7 @@ use zmq::{
 };
 
 #[test]
-fn an_authenticator_can_build_metadata() {
+fn a_zap_handler_can_build_metadata() {
     let mut metadata = Metadata::default();
     let name: Result<PropertyName, InvalidName> = PropertyName::new("X-Role");
     let inserted: Result<(), TooLong> = metadata.insert(name.unwrap(), "admin");

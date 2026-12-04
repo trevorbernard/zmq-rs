@@ -43,7 +43,7 @@ pub use context::IpcListener;
 pub use context::{
     Connection, ConnectionConfig, Context, Heartbeat, Inbound, InprocListener, InvalidMetadata,
     Linger, Listener, MessageProperties, RouterNotify, SharedLinger, ShutdownTimedOut,
-    TcpKeepalive,
+    TcpKeepalive, ZapHandler,
 };
 pub use fair_queue::FairQueue;
 pub use load_balancer::LoadBalancer;
@@ -60,7 +60,7 @@ pub use radiodish::{Dish, Radio};
 pub use reconnect::{Reconnect, ReconnectStop};
 pub use reqrep::{Envelope, Outstanding, PeerGone, Received, Replier, ReplyError, Requester};
 pub use router_table::{RouterTable, SendError};
-pub use security::{Authenticator, Security, ZapResponder};
+pub use security::Security;
 #[cfg(feature = "draft")]
 pub use server_table::ServerTable;
 pub use socks::SocksProxy;

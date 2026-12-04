@@ -185,15 +185,17 @@ socket's from `Socket::fd` and looks at `Socket::events` when it turns
 readable, as with libzmq's `ZMQ_FD` and `ZMQ_EVENTS`. Every socket type has
 both, and a `Monitor` has an `fd`.
 
-### Security: CURVE with an authenticator
+### Security: CURVE with a ZAP handler
 
-Clients must know the server's public key. The server asks an authenticator
-(libzmq's ZAP handler) about each client; here, only one client key is let in.
+Clients must know the server's public key. The server asks its context's ZAP
+handler (RFC 27) about each client: a REP or ROUTER socket bound at
+`inproc://zeromq.zap.01`, as with libzmq. Here, only one client key is let in.
 
 ```rust
+use std::thread;
+
 use zmq::{
-    Context, Keypair, Metadata, Pull, Push, Security, SocketOptions, ZapCredentials, ZapReply,
-    ZapRequest,
+    Context, Keypair, Pull, Push, Rep, Security, SocketOptions, ZapCredentials, ZapRequest,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -202,16 +204,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client_keys = Keypair::generate();
     let trusted = client_keys.public();
 
-    let authenticator = move |request: &ZapRequest| match request.credentials {
-        ZapCredentials::Curve(key) if key == trusted => ZapReply::Ok {
-            user_id: "alice".into(),
-            metadata: Metadata::default(),
-        },
-        _ => ZapReply::AuthenticationFailure,
-    };
-
     let context = Context::new()?;
-    let security = Security::curve_server_authenticated(server_keys, "global", authenticator);
+    let mut handler = context.socket::<Rep>()?;
+    handler.bind("inproc://zeromq.zap.01")?;
+    thread::spawn(move || {
+        while let Ok(asked) = handler.recv() {
+            let Ok(request) = ZapRequest::try_from(asked.body()) else {
+                break;
+            };
+            let reply = match request.credentials {
+                ZapCredentials::Curve(key) if key == trusted => request.accept("alice"),
+                _ => request.deny(),
+            };
+            let _ = asked.reply(reply);
+        }
+    });
+
+    let security = Security::curve_server(server_keys);
     let mut server = context.socket_with::<Pull>(SocketOptions::new().security(security))?;
     let endpoint = server.bind("tcp://127.0.0.1:*")?;
 
@@ -333,5 +342,6 @@ nix flake check    # tests, clippy, rustfmt, as Nix builds them
 | `zmq` | Public, type-safe API |
 | `tests/interop` | Interoperability tests and benchmarks against the reference libzmq |
 | `tests/ports` | Ports for the tests to bind, clear of the ones the system hands out |
+| `tests/zap` | A ZAP handler for the tests, on its own thread |
 | `examples` | The ZeroMQ Guide's examples (`cargo run -p zguide --bin hwserver`) |
 | `fuzz` | cargo-fuzz targets for `zmtp`, outside the workspace (nightly) |

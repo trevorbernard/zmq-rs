@@ -849,6 +849,8 @@ impl<T: SocketType> Socket<T> {
             max_multipart_size: options.max_multipart_size,
             message_properties: options.message_properties,
             security: options.security,
+            zap_domain: options.zap_domain,
+            zap_enforce_domain: options.zap_enforce_domain,
             heartbeat: options.heartbeat,
             tcp_keepalive: options.tcp_keepalive,
             tcp: zmq_core::TcpTuning {
@@ -948,6 +950,19 @@ impl<T: SocketType> Socket<T> {
     /// now on. Those already made keep what they had, as in libzmq.
     pub fn set_security(&mut self, security: crate::Security) {
         self.peers.config_mut().security = security;
+    }
+
+    /// Changes [`SocketOptions::zap_domain`] for binds and connects made from
+    /// now on. Those already made keep what they had, as in libzmq.
+    pub fn set_zap_domain(&mut self, domain: crate::ZapDomain) {
+        self.peers.config_mut().zap_domain = domain;
+    }
+
+    /// Changes [`SocketOptions::zap_enforce_domain`] for binds and connects
+    /// made from now on. Those already made keep what they had, as in
+    /// libzmq.
+    pub fn set_zap_enforce_domain(&mut self, enforce: bool) {
+        self.peers.config_mut().zap_enforce_domain = enforce;
     }
 
     /// Changes [`SocketOptions::heartbeat`] for binds and connects made from

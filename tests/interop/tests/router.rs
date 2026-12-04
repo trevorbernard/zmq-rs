@@ -241,14 +241,16 @@ fn a_connecting_router_routes_once_the_peer_is_known() {
 
 #[test]
 fn plain_secured_dealer_and_router() {
-    use zmq::{Credential, PlainCredentials, Security, ZapCredentials, ZapReply, ZapRequest};
+    use zmq::{Credential, PlainCredentials, Security, ZapCredentials, ZapReply};
+    use zmq_test_zap::ZapHandler;
 
     let expected = PlainCredentials {
         username: Credential::new("admin").unwrap(),
         password: Credential::new("hunter2").unwrap(),
     };
     let check = expected.clone();
-    let authenticator = move |request: &ZapRequest| {
+    let context = Context::new().unwrap();
+    let _handler = ZapHandler::serve(&context, move |request| {
         if request.credentials == ZapCredentials::Plain(check.clone()) {
             ZapReply::Ok {
                 user_id: Frame::from("admin"),
@@ -257,12 +259,9 @@ fn plain_secured_dealer_and_router() {
         } else {
             ZapReply::AuthenticationFailure
         }
-    };
-    let context = Context::new().unwrap();
+    });
     let mut router = context
-        .socket_with::<Router>(
-            SocketOptions::new().security(Security::plain_server("", authenticator)),
-        )
+        .socket_with::<Router>(SocketOptions::new().security(Security::PlainServer))
         .unwrap();
     let addr = router.bind(free_endpoint()).unwrap();
     let mut dealer = context

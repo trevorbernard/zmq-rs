@@ -165,7 +165,7 @@ enum ServerState {
 #[must_use]
 pub enum CurveServerStep {
     Continue(CurveServer),
-    /// Ask the authenticator about `request`, whose credentials are the
+    /// Ask the ZAP handler about `request`, whose credentials are the
     /// client's long-term public key, then call
     /// [`PendingCurveAuthentication::reply`].
     Authenticate(PendingCurveAuthentication, ZapRequest),
@@ -508,7 +508,7 @@ impl CurveServer {
 }
 
 impl PendingCurveAuthentication {
-    /// Applies the authenticator's verdict: READY on success, otherwise
+    /// Applies the ZAP handler's verdict: READY on success, otherwise
     /// ERROR or a silent close, as for PLAIN.
     pub fn reply(
         self,

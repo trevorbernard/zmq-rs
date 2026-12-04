@@ -146,7 +146,7 @@ struct End {
     decoder: Decoder,
     encoder: Encoder,
     handshake: Option<Handshake>,
-    /// The verdict a server's authenticator gives.
+    /// The verdict a server's ZAP handler gives.
     verdict: Option<ZapReply>,
     zap: Option<ZapRequest>,
     established: Option<Result<Established, HandshakeError>>,

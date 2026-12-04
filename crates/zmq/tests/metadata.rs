@@ -153,26 +153,22 @@ fn a_conflated_message_carries_its_connections_metadata() {
 #[cfg(feature = "draft")]
 #[test]
 fn application_properties_are_announced_under_every_mechanism() {
-    use zmq::{Credential, Keypair, Metadata, PlainCredentials, Security, ZapReply, ZapRequest};
+    use zmq::{Credential, Keypair, PlainCredentials, Security, ZapDomain};
+    use zmq_test_zap::ZapHandler;
 
-    fn accept(_: &ZapRequest) -> ZapReply {
-        ZapReply::Ok {
-            user_id: zmq::Frame::from("user"),
-            metadata: Metadata::new(),
-        }
-    }
+    let secured = |security| SocketOptions::new().security(security);
     let keys = Keypair::generate();
     let server_key = keys.public();
     let mechanisms = [
-        ("NULL", Security::Null, Security::Null),
+        ("NULL", secured(Security::Null), Security::Null),
         (
             "NULL with ZAP",
-            Security::null_authenticated("domain", accept),
+            secured(Security::Null).zap_domain(ZapDomain::new("domain").unwrap()),
             Security::Null,
         ),
         (
             "PLAIN",
-            Security::plain_server("domain", accept),
+            secured(Security::PlainServer),
             Security::PlainClient(PlainCredentials {
                 username: Credential::new("who").unwrap(),
                 password: Credential::new("me").unwrap(),
@@ -180,15 +176,14 @@ fn application_properties_are_announced_under_every_mechanism() {
         ),
         (
             "CURVE",
-            Security::curve_server(keys),
+            secured(Security::curve_server(keys)),
             Security::curve_client(Keypair::generate(), server_key),
         ),
     ];
-    for (mechanism, server_security, client_security) in mechanisms {
+    for (mechanism, server_options, client_security) in mechanisms {
         let context = Context::new().unwrap();
-        let mut server = context
-            .socket_with::<Dealer>(SocketOptions::new().security(server_security))
-            .unwrap();
+        let _handler = ZapHandler::accepting(&context, "user");
+        let mut server = context.socket_with::<Dealer>(server_options).unwrap();
         server.add_metadata("X-Side", "server").unwrap();
         let endpoint = server.bind(free_endpoint()).unwrap().to_string();
         let mut client = context

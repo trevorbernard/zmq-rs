@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
 use zmq::{
-    Context, Credential, Dealer, EventKind, Frame, Heartbeat, Linger, Metadata, Monitor, Pair,
-    PlainCredentials, Pub, Pull, Push, Rep, Router, Security, Socket, SocketOptions, SocketType,
-    Sub, XPub, XSub, ZapReply, ZapRequest,
+    Context, Credential, Dealer, EventKind, Heartbeat, Linger, Monitor, Pair, PlainCredentials,
+    Pub, Pull, Push, Rep, Router, Security, Socket, SocketOptions, SocketType, Sub, XPub, XSub,
+    ZapDomain, ZapRequest,
 };
 use zmtp_fuzz::curve;
 
@@ -26,7 +26,9 @@ static CONTEXT: LazyLock<Context> = LazyLock::new(|| {
     // a write to a closed connection would kill the process, not fail.
     // SAFETY: SIG_IGN is a valid disposition for SIGPIPE.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-    Context::new().expect("a context")
+    let context = Context::new().expect("a context");
+    accept_everyone(&context);
+    context
 });
 
 static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -82,29 +84,45 @@ impl From<u8> for Setup {
     }
 }
 
-fn accept_everyone(_: &ZapRequest) -> ZapReply {
-    ZapReply::Ok {
-        user_id: Frame::from("fuzz"),
-        metadata: Metadata::new(),
-    }
+/// Binds the ZAP handler every server of `context` asks, which accepts
+/// everyone for as long as the process runs.
+fn accept_everyone(context: &Context) {
+    let mut handler = context.socket::<Rep>().expect("a ZAP handler socket");
+    handler
+        .bind("inproc://zeromq.zap.01")
+        .expect("no other ZAP handler");
+    thread::spawn(move || {
+        while let Ok(request) = handler.recv() {
+            let zap = ZapRequest::try_from(request.body()).expect("a ZAP request");
+            // The server may have given up on its client meanwhile.
+            let _ = request.reply(zap.accept("fuzz"));
+        }
+    });
 }
 
 /// NULL, PLAIN or CURVE as the role demands, with libzmq's fuzzer keys so
-/// its CURVE corpora apply; and NULL behind ZAP for a server.
+/// its CURVE corpora apply; and NULL behind ZAP for a server, which
+/// [`domain`] makes it.
 fn security(setup: Setup) -> Security {
     match (setup.direction, setup.mechanism) {
-        (_, 0) => Security::Null,
-        (Direction::Bind, 1) => Security::plain_server("", accept_everyone),
-        (Direction::Bind, 2) => Security::null_authenticated("", accept_everyone),
+        (_, 0 | 2) => Security::Null,
+        (Direction::Bind, 1) => Security::PlainServer,
         (Direction::Bind, _) => Security::curve_server(curve::server_keys()),
         (Direction::Connect, 1) => Security::PlainClient(PlainCredentials {
             username: Credential::new("user").expect("short"),
             password: Credential::new("pass").expect("short"),
         }),
-        (Direction::Connect, 2) => Security::Null,
         (Direction::Connect, _) => {
             Security::curve_client(curve::client_keys(), curve::server_public())
         }
+    }
+}
+
+/// The domain that has a NULL server ask the handler, and no other socket.
+fn domain(setup: Setup) -> ZapDomain {
+    match (setup.direction, setup.mechanism) {
+        (Direction::Bind, 2) => ZapDomain::new("fuzz").expect("short"),
+        _ => ZapDomain::default(),
     }
 }
 
@@ -195,7 +213,8 @@ fn open<T: SocketType>(
         .linger(Linger::For(Duration::ZERO))
         .max_message_size(zmtp_fuzz::MAX_MESSAGE_SIZE)
         .max_multipart_size(zmtp_fuzz::MAX_MESSAGE_SIZE)
-        .security(security(setup));
+        .security(security(setup))
+        .zap_domain(domain(setup));
     if let Some(heartbeat) = setup.heartbeat {
         options = options.heartbeat(heartbeat);
     }

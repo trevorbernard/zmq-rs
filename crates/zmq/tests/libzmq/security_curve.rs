@@ -16,9 +16,10 @@ use std::time::Duration;
 use zmq::{
     Context, Credential, Dealer, EventKind, Frame, HandshakeFailure, Identity, KeyError, Keypair,
     Metadata, Monitor, PlainCredentials, ProtocolError, PublicKey, SecretKey, Security, Socket,
-    ZapCredentials, ZapReply, ZapRequest,
+    ZapCredentials, ZapDomain, ZapReply,
 };
 use zmq_test_ports::free_endpoint;
+use zmq_test_zap::ZapHandler;
 use zmtp::{CurveClient, CurveClientStep, GreetingError, HandshakeError, Incoming, PeerGreeting};
 
 use crate::support::{FIVE, SETTLE, bounce_content, zero_linger};
@@ -51,6 +52,7 @@ struct Fixture {
     client: Arc<Keypair>,
     zap_requests: Arc<AtomicUsize>,
     zap_identities: mpsc::Receiver<Frame>,
+    _handler: ZapHandler,
 }
 
 impl Fixture {
@@ -67,7 +69,7 @@ impl Fixture {
         let zap_requests = Arc::new(AtomicUsize::new(0));
         let (seen, zap_identities) = mpsc::channel();
         let counted = zap_requests.clone();
-        let handler = move |request: &ZapRequest| {
+        let handler = ZapHandler::serve(&context, move |request| {
             counted.fetch_add(1, Ordering::SeqCst);
             let _ = seen.send(request.identity.clone());
             if request.credentials == ZapCredentials::Curve(valid) {
@@ -78,11 +80,16 @@ impl Fixture {
             } else {
                 ZapReply::AuthenticationFailure
             }
-        };
+        });
         let mut server = context
-            .socket_with::<Dealer>(zero_linger().identity(identity).security(
-                Security::curve_server_authenticated(server_keys, DOMAIN, handler),
-            ))
+            .socket_with::<Dealer>(
+                zero_linger()
+                    .identity(identity)
+                    .security(Security::curve_server(server_keys))
+                    .zap_domain(ZapDomain::new(DOMAIN).unwrap())
+                    // As libzmq's `socket_config_curve_server` sets it.
+                    .zap_enforce_domain(true),
+            )
             .unwrap();
         let server_monitor = server.monitor();
         let endpoint = server.bind(free_endpoint()).unwrap().to_string();
@@ -95,6 +102,7 @@ impl Fixture {
             client,
             zap_requests,
             zap_identities,
+            _handler: handler,
         }
     }
 

@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use zmq::{
     Context, Credential, Dealer, Frame, Identity, Metadata, PlainCredentials, Security, Socket,
-    ZapCredentials, ZapReply, ZapRequest,
+    ZapCredentials, ZapDomain, ZapReply, ZapRequest,
 };
 use zmq_test_ports::free_endpoint;
+use zmq_test_zap::ZapHandler;
 
 use crate::support::{FIVE, SETTLE, bounce_content, bounce_dealer, zero_linger};
 
@@ -39,25 +40,31 @@ fn authenticate(request: &ZapRequest) -> ZapReply {
     }
 }
 
-/// The PLAIN server, named IDENT, bound to TCP. Each ZAP request goes to
-/// the returned receiver.
-fn set_up(context: &Context) -> (Socket<Dealer>, String, mpsc::Receiver<ZapRequest>) {
+/// The PLAIN server, named IDENT, bound to TCP, and its ZAP handler. Each
+/// ZAP request goes to the returned receiver.
+fn set_up(
+    context: &Context,
+) -> (
+    ZapHandler,
+    Socket<Dealer>,
+    String,
+    mpsc::Receiver<ZapRequest>,
+) {
     let (seen, requests) = mpsc::channel();
+    let handler = ZapHandler::serve(context, move |request| {
+        let _ = seen.send(request.clone());
+        authenticate(request)
+    });
     let mut server = context
         .socket_with::<Dealer>(
             zero_linger()
                 .identity(Identity::new("IDENT").unwrap())
-                .security(Security::plain_server(
-                    DOMAIN,
-                    move |request: &ZapRequest| {
-                        let _ = seen.send(request.clone());
-                        authenticate(request)
-                    },
-                )),
+                .security(Security::PlainServer)
+                .zap_domain(ZapDomain::new(DOMAIN).unwrap()),
         )
         .unwrap();
     let endpoint = server.bind(free_endpoint()).unwrap().to_string();
-    (server, endpoint, requests)
+    (handler, server, endpoint, requests)
 }
 
 fn plain_client(context: &Context, username: &str, password: &str) -> Socket<Dealer> {
@@ -74,7 +81,7 @@ fn plain_client(context: &Context, username: &str, password: &str) -> Socket<Dea
 #[test]
 fn plain_success() {
     let context = Context::new().unwrap();
-    let (mut server, endpoint, requests) = set_up(&context);
+    let (_handler, mut server, endpoint, requests) = set_up(&context);
     let mut client = plain_client(&context, "admin", "password");
     client.connect(&endpoint).unwrap();
     bounce_dealer(&mut server, &mut client);
@@ -90,9 +97,9 @@ fn plain_success() {
 #[test]
 fn plain_client_as_server_fails() {
     let context = Context::new().unwrap();
-    let (mut server, endpoint, requests) = set_up(&context);
+    let (_handler, mut server, endpoint, requests) = set_up(&context);
     let mut client = context
-        .socket_with::<Dealer>(zero_linger().security(Security::plain_server(DOMAIN, authenticate)))
+        .socket_with::<Dealer>(zero_linger().security(Security::PlainServer))
         .unwrap();
     client.connect(&endpoint).unwrap();
     expect_bounce_fail(&mut server, &mut client);
@@ -102,7 +109,7 @@ fn plain_client_as_server_fails() {
 #[test]
 fn plain_wrong_credentials_fails() {
     let context = Context::new().unwrap();
-    let (mut server, endpoint, _requests) = set_up(&context);
+    let (_handler, mut server, endpoint, _requests) = set_up(&context);
     let mut client = plain_client(&context, "wronguser", "wrongpass");
     client.connect(&endpoint).unwrap();
     expect_bounce_fail(&mut server, &mut client);
@@ -112,7 +119,7 @@ fn plain_wrong_credentials_fails() {
 #[test]
 fn plain_vanilla_socket() {
     let context = Context::new().unwrap();
-    let (mut server, endpoint, _requests) = set_up(&context);
+    let (_handler, mut server, endpoint, _requests) = set_up(&context);
     let mut stream = TcpStream::connect(endpoint.trim_start_matches("tcp://")).unwrap();
     // An anonymous ZMTP 1.0 greeting, then a sneaky message.
     stream.write_all(b"\x01\x00").unwrap();

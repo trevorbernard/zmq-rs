@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use zmq::{
     Context, Dealer, Frame, Heartbeat, Keypair, Linger, Message, Metadata, Pub, Pull, Push, Router,
-    Security, SocketOptions, Sub, ZapCredentials, ZapReply, ZapRequest,
+    Security, SocketOptions, Sub, ZapCredentials, ZapDomain, ZapReply, ZapRequest,
 };
 use zmq_test_ports::free_endpoint;
+use zmq_test_zap::ZapHandler;
 
 const FIVE: Duration = Duration::from_secs(5);
 
@@ -85,13 +86,14 @@ fn max_multipart_size_counts_every_frame_of_a_curve_message() {
 }
 
 #[test]
-fn the_authenticator_sees_the_clients_public_key() {
+fn the_handler_sees_the_clients_public_key() {
     let server = Keypair::generate();
     let server_key = server.public();
     let client = Keypair::generate();
     let client_key = client.public();
     let allowed = client_key;
-    let authenticator = move |request: &ZapRequest| {
+    let context = Context::new().unwrap();
+    let _handler = ZapHandler::serve(&context, move |request: &ZapRequest| {
         if request.credentials == ZapCredentials::Curve(allowed) {
             ZapReply::Ok {
                 user_id: Frame::from("trusted"),
@@ -100,14 +102,11 @@ fn the_authenticator_sees_the_clients_public_key() {
         } else {
             ZapReply::AuthenticationFailure
         }
-    };
-    let context = Context::new().unwrap();
+    });
     let mut router = context
-        .socket_with::<Router>(secured(Security::curve_server_authenticated(
-            server,
-            "domain",
-            authenticator,
-        )))
+        .socket_with::<Router>(
+            secured(Security::curve_server(server)).zap_domain(ZapDomain::new("domain").unwrap()),
+        )
         .unwrap();
     let bound = router.bind(free_endpoint()).unwrap();
 

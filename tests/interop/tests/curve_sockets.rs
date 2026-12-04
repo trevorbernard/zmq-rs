@@ -6,10 +6,12 @@ use std::time::{Duration, Instant};
 
 use zmq::{
     Context, Dealer, Frame, Heartbeat, Keypair, Linger, Message, Metadata, Pub, Push, Reconnect,
-    Router, Security, SocketOptions, ZapCredentials, ZapReply, ZapRequest,
+    Router, Security, SocketOptions, ZapCredentials, ZapReply,
 };
 use zmq_interop::libzmq::{Kind, Socket};
+use zmq_interop::serve_zap;
 use zmq_test_ports::{free_endpoint, free_port};
+use zmq_test_zap::ZapHandler;
 
 const FIVE: Duration = Duration::from_secs(5);
 
@@ -62,18 +64,15 @@ fn a_libzmq_curve_dealer_is_authenticated_by_our_router() {
     let client_key = client.public();
     let (seen, keys) = mpsc::channel();
     let context = Context::new().unwrap();
+    let _handler = ZapHandler::serve(&context, move |request| {
+        let _ = seen.send(request.credentials.clone());
+        ZapReply::Ok {
+            user_id: Frame::from("libzmq"),
+            metadata: Metadata::new(),
+        }
+    });
     let mut router = context
-        .socket_with::<Router>(secured(Security::curve_server_authenticated(
-            server,
-            "",
-            move |request: &ZapRequest| {
-                let _ = seen.send(request.credentials.clone());
-                ZapReply::Ok {
-                    user_id: Frame::from("libzmq"),
-                    metadata: Metadata::new(),
-                }
-            },
-        )))
+        .socket_with::<Router>(secured(Security::curve_server(server)))
         .unwrap();
     let bound = router.bind(free_endpoint()).unwrap();
     let dealer = Socket::new(Kind::Dealer);
@@ -179,23 +178,21 @@ fn a_connection_records_who_authenticated_it() {
     use zmq_core::{ConnectionConfig, Context as Core, Reconnect};
     use zmtp::SocketType;
 
-    for with_authenticator in [false, true] {
+    for with_handler in [false, true] {
         let server = Keypair::generate();
         let server_key = server.public();
-        let security = if with_authenticator {
-            Security::curve_server_authenticated(server, "", |_: &ZapRequest| ZapReply::Ok {
+        let core = Core::new().unwrap();
+        if with_handler {
+            serve_zap(&core, |_| ZapReply::Ok {
                 user_id: Frame::from("vouched"),
                 metadata: Metadata::new(),
-            })
-        } else {
-            Security::curve_server(server)
-        };
-        let core = Core::new().unwrap();
+            });
+        }
         let mut listener = core
             .bind(
                 free_port(),
                 ConnectionConfig {
-                    security,
+                    security: Security::curve_server(server),
                     ..ConnectionConfig::new(SocketType::Router)
                 },
             )
@@ -210,7 +207,7 @@ fn a_connection_records_who_authenticated_it() {
         );
         let connection = within(FIVE, move || listener.accept_blocking().unwrap());
         let authenticated = connection.peer().unwrap().authenticated;
-        if with_authenticator {
+        if with_handler {
             assert_eq!(authenticated.unwrap().user_id, Frame::from("vouched"));
         } else {
             assert_eq!(authenticated, None, "nobody vouched for it");

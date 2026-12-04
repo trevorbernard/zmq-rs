@@ -1,49 +1,36 @@
 //! libzmq's `tests/test_security_no_zap_handler.cpp`: a NULL socket with a
-//! ZAP domain but no ZAP handler.
-//!
-//! In zmq-rs a socket asks ZAP only when given an authenticator, so a ZAP
-//! domain cannot exist without a handler. libzmq ignores a domain whose
-//! handler is missing, which is zmq-rs's plain NULL; with
-//! `ZMQ_ZAP_ENFORCE_DOMAIN`, it refuses every peer, which is zmq-rs's
-//! authenticator that never answers.
+//! ZAP domain but no ZAP handler. The domain is ignored, unless
+//! `ZMQ_ZAP_ENFORCE_DOMAIN` is set: then every peer is refused.
 
-use zmq::{Authenticator, Context, Dealer, Security, Socket, ZapRequest, ZapResponder};
+use zmq::{Context, Dealer, Socket, SocketOptions, ZapDomain};
 use zmq_test_ports::free_endpoint;
 
-use crate::support::{FIVE, SETTLE, bounce_content, zero_linger};
+use crate::support::{SETTLE, bounce_content, bounce_dealer, zero_linger};
 
-/// Client and server over TCP, the server with `security`.
-fn pair(context: &Context, security: Security) -> (Socket<Dealer>, Socket<Dealer>) {
-    let mut server = context
-        .socket_with::<Dealer>(zero_linger().security(security))
-        .unwrap();
+/// Client and server over TCP, the server with `options`.
+fn pair(context: &Context, options: SocketOptions) -> (Socket<Dealer>, Socket<Dealer>) {
+    let mut server = context.socket_with::<Dealer>(options).unwrap();
     let endpoint = server.bind(free_endpoint()).unwrap().to_string();
     let mut client = context.socket_with::<Dealer>(zero_linger()).unwrap();
     client.connect(&endpoint).unwrap();
     (server, client)
 }
 
-/// Answers nothing: dropping `respond` unanswered rejects the peer.
-struct NoHandler;
-
-impl Authenticator for NoHandler {
-    fn authenticate(&self, _request: ZapRequest, _respond: ZapResponder) {}
+fn in_domain() -> SocketOptions {
+    zero_linger().zap_domain(ZapDomain::new("TEST").unwrap())
 }
 
 #[test]
 fn no_zap_handler() {
     let context = Context::new().unwrap();
-    let (mut server, mut client) = pair(&context, Security::Null);
-    client.send(bounce_content()).unwrap();
-    assert_eq!(server.recv_timeout(FIVE).unwrap(), Some(bounce_content()));
-    server.send(bounce_content()).unwrap();
-    assert_eq!(client.recv_timeout(FIVE).unwrap(), Some(bounce_content()));
+    let (mut server, mut client) = pair(&context, in_domain());
+    bounce_dealer(&mut server, &mut client);
 }
 
 #[test]
 fn no_zap_handler_enforce_domain() {
     let context = Context::new().unwrap();
-    let (mut server, mut client) = pair(&context, Security::null_authenticated("TEST", NoHandler));
+    let (mut server, mut client) = pair(&context, in_domain().zap_enforce_domain(true));
     let _ = client.try_send(bounce_content());
     assert_eq!(server.recv_timeout(SETTLE).unwrap(), None);
     let _ = server.try_send(bounce_content());

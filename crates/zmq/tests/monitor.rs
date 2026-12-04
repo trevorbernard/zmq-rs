@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use zmq::{
     Context, Credential, Event, EventKind, HandshakeFailure, Monitor, PlainCredentials,
-    ProtocolErrorKind, Pull, Push, Reconnect, Security, SocketOptions, ZapReply, ZapRequest,
+    ProtocolErrorKind, Pull, Push, Reconnect, Security, SocketOptions,
 };
 use zmq_test_ports::{free_endpoint, free_port};
+use zmq_test_zap::ZapHandler;
 
 const FIVE: Duration = Duration::from_secs(5);
 
@@ -154,12 +155,9 @@ fn an_incompatible_peer_fails_the_handshake_on_both_sides() {
 #[test]
 fn a_denied_client_is_reported_as_an_authentication_failure() {
     let context = Context::new().unwrap();
+    let _handler = ZapHandler::denying(&context);
     let mut pull = context
-        .socket_with::<Pull>(
-            SocketOptions::new().security(Security::plain_server("", |_: &ZapRequest| {
-                ZapReply::AuthenticationFailure
-            })),
-        )
+        .socket_with::<Pull>(SocketOptions::new().security(Security::PlainServer))
         .unwrap();
     let mut server = pull.monitor();
     let bound = pull.bind(free_endpoint()).unwrap();

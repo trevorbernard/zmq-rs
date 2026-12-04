@@ -24,7 +24,7 @@ libzmq repository.
 | 37 | ZMTP 3.1 | draft | yes (what we send) |
 | 24 | ZMTP-PLAIN | stable | yes |
 | 25 / 26 | ZMTP-CURVE / CurveZMQ | stable | yes |
-| 27 | ZAP | stable | yes (in-process trait, see below) |
+| 27 | ZAP | stable | yes |
 | 32 | Z85 | stable | yes |
 | 38 | ZMTP-GSSAPI | draft | not planned |
 | 28 | REQREP | stable | yes |
@@ -268,8 +268,8 @@ prefixes are `WELCOME-`, `COOKIE--` and `VOUCH---`.
 - Verified on the wire against libzmq 4.3.5 in both roles, with multipart messages and 100 KB frames, using the key pairs from libzmq's `zmq_curve(7)`; public keys derived from those secrets match the published ones.
 
 **Done on connections and sockets:**
-- `Security::curve_client(keypair, server_key)`, `Security::curve_server(keypair)` and `Security::curve_server_authenticated(keypair, domain, authenticator)`.
-- Without an authenticator a CURVE server accepts any client that knows its public key, as libzmq does with no ZAP handler, and the connection records no authentication. With one, the authenticator sees `ZapCredentials::Curve(client_key)`.
+- `Security::curve_client(keypair, server_key)` and `Security::curve_server(keypair)`.
+- With no ZAP handler bound, a CURVE server accepts any client that knows its public key, as libzmq does, and the connection records no authentication. With one, the handler is sent `ZapCredentials::Curve(client_key)`. See ZAP below.
 - After the handshake every frame is boxed, including PING, PONG, SUBSCRIBE and CANCEL, as libzmq boxes them.
 - Security applies to TCP and IPC. Over `inproc` no mechanism runs, as in libzmq.
 
@@ -287,12 +287,14 @@ prefixes are `WELCOME-`, `COOKIE--` and `VOUCH---`.
   - The request's identity frame is the server socket's own identity (`ZapRequest::identity`), not the connecting peer's as RFC 27 can be read to say (libzmq [#4161](https://github.com/zeromq/libzmq/issues/4161)).
 
 **Design:**
-- `Authenticator` is a Rust trait: `authenticate(&self, ZapRequest, ZapResponder)`. The responder may answer at once or later from any thread, so authentication never has to block an I/O thread; a responder dropped unanswered counts as status 500. A closure `Fn(&ZapRequest) -> ZapReply` implements it for the synchronous case. `ZapReply::Ok { user_id, metadata }` is the only variant that carries those fields. Nothing binds the RFC's inproc endpoint yet, so a handler written for libzmq's ZAP socket cannot be used as it is.
-- NULL with ZAP is `Security::null_authenticated(domain, authenticator)`: before sending READY, the socket asks the authenticator about the peer (`ZapCredentials::Null`, its address), as libzmq does for a NULL socket with a ZAP domain. Success sends READY and records the user id; 400 and 500 send ERROR, and 300 closes silently. ZMTP 1.0 and 2.0 peers are refused at the greeting, as libzmq refuses them whenever ZAP is in use. Verified against libzmq both ways, its ZAP handler included.
-- CURVE with ZAP is `Security::curve_server_authenticated`; see CURVE above.
+- The handler is a REP or ROUTER socket bound at `inproc://zeromq.zap.01` in the server's context, as with libzmq, so one written for libzmq's socket needs no more than the socket calls changed. A server connection looks for it when it has a client to ask about, makes itself a pipe pair to it as libzmq's session does, and sends the request; the I/O thread goes on with other connections until the reply comes.
+- The handler may read and write the frames itself. `ZapRequest::try_from(&message)` parses what a REP or a ROUTER receives, and `request.reply(ZapReply)`, `accept(user_id)` and `deny()` make the reply for the same socket. `ZapReply::Ok { user_id, metadata }` is the only variant that carries those fields.
+- A reply is checked as libzmq checks it, in its order: seven frames, an empty first, version `1.0`, the request's id, a status of 200, 300, 400 or 500, metadata that parses. Each failure ends the handshake and is its own `InvalidZapReply`, as each is its own `ZMQ_PROTOCOL_ERROR_ZAP_*`.
+- When a server asks is libzmq's rule for each mechanism, set by `zap_domain` and `zap_enforce_domain`: NULL with a domain only; PLAIN always; CURVE whenever a handler is bound, except with enforcing set and no domain. With no handler bound, a NULL or CURVE client is accepted, or refused if the domain is enforced, and a PLAIN client is refused. Verified case by case against libzmq (`tests/interop/tests/zap_handler.rs`).
+- A handler that has gone, or never answers, leaves the client to the handshake timeout, unless the client leaves first, which the server sees at once.
+- For NULL the socket asks before sending READY (`ZapCredentials::Null`, the peer's address). Success sends READY and records the user id; 400 and 500 send ERROR, and 300 closes silently. ZMTP 1.0 and 2.0 peers are refused at the greeting, as libzmq refuses them whenever a NULL socket has a domain or the mechanism is not NULL.
 - **A single function maps `ZapStatus` to READY, a silent close, or ERROR, and every mechanism goes through it.** libzmq commit ba63f037 fixed a GSSAPI bug where READY was sent despite a rejection; this design rules that bug out.
 - The sans-IO handshake has a `WaitingForZap` state.
-- CURVE server authentication is `Security::curve_server` (none) or `Security::curve_server_authenticated` (an authenticator).
 
 ### Z85 (RFC 32)
 

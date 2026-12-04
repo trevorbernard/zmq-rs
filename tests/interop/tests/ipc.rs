@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use zmq::{
     Context, Credential, Endpoint, Frame, Message, PlainCredentials, Pull, Push, Security,
-    SocketOptions, ZapReply, ZapRequest,
+    SocketOptions, ZapReply,
 };
 use zmq_interop::libzmq::{Kind, Socket};
+use zmq_test_zap::ZapHandler;
 
 const FIVE: Duration = Duration::from_secs(5);
 
@@ -81,15 +82,15 @@ fn a_libzmq_push_finds_our_wildcard_path() {
 fn plain_over_ipc_reports_an_empty_zap_address() {
     let path = socket_path("plain");
     let (seen, address) = mpsc::channel();
-    let server =
-        SocketOptions::new().security(Security::plain_server("", move |request: &ZapRequest| {
-            let _ = seen.send(request.address.clone());
-            ZapReply::Ok {
-                user_id: Frame::from("user"),
-                metadata: zmtp::Metadata::new(),
-            }
-        }));
     let context = Context::new().unwrap();
+    let _handler = ZapHandler::serve(&context, move |request| {
+        let _ = seen.send(request.address.clone());
+        ZapReply::Ok {
+            user_id: Frame::from("user"),
+            metadata: zmtp::Metadata::new(),
+        }
+    });
+    let server = SocketOptions::new().security(Security::PlainServer);
     let mut pull = context.socket_with::<Pull>(server).unwrap();
     pull.bind(format!("ipc://{}", path.display())).unwrap();
     let client = SocketOptions::new().security(Security::PlainClient(PlainCredentials {

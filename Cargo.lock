@@ -1255,6 +1255,7 @@ dependencies = [
  "zmq-core",
  "zmq-pipe",
  "zmq-test-ports",
+ "zmq-test-zap",
  "zmtp",
 ]
 
@@ -1286,6 +1287,7 @@ dependencies = [
  "zmq-core",
  "zmq-pipe",
  "zmq-test-ports",
+ "zmq-test-zap",
  "zmtp",
 ]
 
@@ -1301,6 +1303,13 @@ dependencies = [
 [[package]]
 name = "zmq-test-ports"
 version = "0.1.0-dev"
+
+[[package]]
+name = "zmq-test-zap"
+version = "0.1.0-dev"
+dependencies = [
+ "zmq",
+]
 
 [[package]]
 name = "zmtp"

@@ -22,7 +22,7 @@ use crate::engine::{Engine, EngineError, Pipes};
 use crate::reconnect::Retry;
 use crate::socks::SocksClient;
 use crate::transport::{Address, IpcCleanup, Stream, StreamListener};
-use crate::{Connection, ConnectionConfig, EventKind, Inbound, Linger, Topics};
+use crate::{Connection, ConnectionConfig, EventKind, HandshakeFailure, Inbound, Linger, Topics};
 
 /// Token of the waker that reports commands and pipe wakeups.
 const WAKER: Token = Token(0);
@@ -908,7 +908,7 @@ impl Session {
     /// connection: a peer that accepts and then drops us before the
     /// handshake does not push the delay up to its cap.
     fn report_progress(&mut self) {
-        let Some(engine) = &self.engine else {
+        let Some(engine) = &mut self.engine else {
             return;
         };
         let monitor = &self.config.monitor;
@@ -923,6 +923,12 @@ impl Session {
         if !self.progress.established && engine.is_established() {
             self.progress.established = true;
             monitor.emit(&self.endpoint, EventKind::HandshakeSucceeded);
+        }
+        if engine.take_refusal() {
+            monitor.emit(
+                &self.endpoint,
+                EventKind::HandshakeFailed(HandshakeFailure::NoDetail),
+            );
         }
     }
 

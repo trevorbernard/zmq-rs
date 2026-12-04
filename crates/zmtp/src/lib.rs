@@ -57,5 +57,6 @@ pub use plain::{
 pub use socket_type::SocketType;
 pub use subscription::Subscription;
 pub use zap::{
-    Authenticated, Credential, PlainCredentials, ZapCredentials, ZapFailure, ZapReply, ZapRequest,
+    Authenticated, Credential, InvalidZapReply, InvalidZapRequest, PlainCredentials,
+    ZapCredentials, ZapDomain, ZapFailure, ZapReply, ZapRequest,
 };

@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use zmq::{
     Context, Credential, Frame, Keypair, Message, Metadata, Pair, PlainCredentials, Security,
-    SocketOptions, ZapCredentials, ZapReply, ZapRequest,
+    SocketOptions, ZapCredentials, ZapDomain, ZapReply,
 };
 use zmq_interop::libzmq::{self, Kind, Socket, zap_handler};
 use zmq_interop::link::{Link, links};
+use zmq_test_zap::ZapHandler;
 
 const FIVE: Duration = Duration::from_secs(5);
 
@@ -21,29 +22,30 @@ fn credentials() -> PlainCredentials {
     }
 }
 
-/// An authenticator of ours that accepts everyone, and what it was shown.
-fn accept_all() -> (
-    impl Fn(&ZapRequest) -> ZapReply + Send + Sync + 'static,
-    mpsc::Receiver<ZapCredentials>,
-) {
+/// A ZAP handler of ours that accepts everyone, and what it was shown.
+fn accept_all(context: &Context) -> (ZapHandler, mpsc::Receiver<ZapCredentials>) {
     let (seen, shown) = mpsc::channel();
-    let authenticator = move |request: &ZapRequest| {
+    let handler = ZapHandler::serve(context, move |request| {
         let _ = seen.send(request.credentials.clone());
         ZapReply::Ok {
             user_id: Frame::from("someone"),
             metadata: Metadata::new(),
         }
-    };
-    (authenticator, shown)
+    });
+    (handler, shown)
 }
 
-/// Joins a PAIR of ours with `security` to `theirs`, and has each send
-/// the other a message.
-fn exchange(link: Link, security: Security, theirs: &Socket) {
-    let context = Context::new().unwrap();
-    let mut ours = context
-        .socket_with::<Pair>(SocketOptions::new().security(security))
-        .unwrap();
+/// A server of ours in the domain libzmq's servers here are in.
+fn serving(security: Security) -> SocketOptions {
+    SocketOptions::new()
+        .security(security)
+        .zap_domain(ZapDomain::new("global").unwrap())
+}
+
+/// Joins a PAIR of ours in `context` with `options` to `theirs`, and has
+/// each send the other a message.
+fn exchange(link: Link, context: &Context, options: SocketOptions, theirs: &Socket) {
+    let mut ours = context.socket_with::<Pair>(options).unwrap();
     link.join(&mut ours, theirs);
     ours.send("from ours").unwrap();
     assert_eq!(theirs.recv().unwrap(), [b"from ours"], "{link:?}");
@@ -65,14 +67,11 @@ fn offered(request: &[Vec<u8>]) -> &[Vec<u8>] {
 fn plain_with_ours_as_the_server() {
     let links = links();
     for link in links.iter() {
-        let (authenticator, shown) = accept_all();
+        let context = Context::new().unwrap();
+        let (_handler, shown) = accept_all(&context);
         let theirs = link.theirs(Kind::Pair);
         theirs.set_plain_client(b"admin", b"hunter2");
-        exchange(
-            link,
-            Security::plain_server("global", authenticator),
-            &theirs,
-        );
+        exchange(link, &context, serving(Security::PlainServer), &theirs);
         assert_eq!(
             shown.try_recv(),
             Ok(ZapCredentials::Plain(credentials())),
@@ -90,7 +89,8 @@ fn plain_with_libzmq_as_the_server() {
         let theirs = link.theirs_in(&context, Kind::Pair);
         theirs.set_plain_server();
         theirs.set_zap_domain(b"global");
-        exchange(link, Security::PlainClient(credentials()), &theirs);
+        let client = SocketOptions::new().security(Security::PlainClient(credentials()));
+        exchange(link, &Context::new().unwrap(), client, &theirs);
         assert_eq!(
             offered(&zap.join().unwrap()),
             [&b"PLAIN"[..], b"admin", b"hunter2"],
@@ -104,15 +104,16 @@ fn curve_with_ours_as_the_server() {
     let links = links();
     for link in links.iter() {
         let (server, client) = (Keypair::generate(), Keypair::generate());
-        let (authenticator, shown) = accept_all();
+        let context = Context::new().unwrap();
+        let (_handler, shown) = accept_all(&context);
         let theirs = link.theirs(Kind::Pair);
         theirs.set_curve_client(
             client.public().as_bytes(),
             client.secret().expose(),
             server.public().as_bytes(),
         );
-        let security = Security::curve_server_authenticated(server, "global", authenticator);
-        exchange(link, security, &theirs);
+        let ours = serving(Security::curve_server(server));
+        exchange(link, &context, ours, &theirs);
         assert_eq!(
             shown.try_recv(),
             Ok(ZapCredentials::Curve(client.public())),
@@ -132,11 +133,8 @@ fn curve_with_libzmq_as_the_server() {
         let theirs = link.theirs_in(&context, Kind::Pair);
         theirs.set_curve_server(server.secret().expose());
         theirs.set_zap_domain(b"global");
-        exchange(
-            link,
-            Security::curve_client(client, server.public()),
-            &theirs,
-        );
+        let client = SocketOptions::new().security(Security::curve_client(client, server.public()));
+        exchange(link, &Context::new().unwrap(), client, &theirs);
         assert_eq!(
             offered(&zap.join().unwrap()),
             [&b"CURVE"[..], client_key.as_bytes()],

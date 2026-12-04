@@ -1,33 +1,20 @@
 //! NULL connections authenticated through ZAP, as libzmq authenticates a
-//! NULL socket with a ZAP domain: by the peer's address.
+//! NULL socket with a ZAP domain: by the peer's address. When the handler is
+//! asked is in `zap_handler.rs`.
 
 use std::io::Write;
 use std::net::TcpStream;
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use zmq::{
-    Context, EventKind, Frame, HandshakeFailure, Message, Metadata, Monitor, Pull, Push, Security,
-    SocketOptions, ZapCredentials, ZapReply, ZapRequest,
+    Context, EventKind, HandshakeFailure, Monitor, ProtocolErrorKind, Pull, Push, SocketOptions,
+    ZapDomain, ZapReply,
 };
 use zmq_test_ports::free_endpoint;
-
-use zmq::ProtocolErrorKind;
+use zmq_test_zap::ZapHandler;
 
 const FIVE: Duration = Duration::from_secs(5);
-
-/// Runs `f` on another thread and fails the test if it takes longer than
-/// `limit`, so a lost wakeup fails instead of hanging the suite.
-fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> T {
-    let (done, result) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = done.send(f());
-    });
-    result
-        .recv_timeout(limit)
-        .unwrap_or_else(|_| panic!("timed out after {limit:?}"))
-}
 
 /// Waits for the first event matching `wanted`.
 fn expect(monitor: &mut Monitor, wanted: impl Fn(&EventKind) -> bool) -> EventKind {
@@ -46,49 +33,16 @@ fn expect(monitor: &mut Monitor, wanted: impl Fn(&EventKind) -> bool) -> EventKi
     }
 }
 
-fn guarded(
-    authenticator: impl Fn(&ZapRequest) -> ZapReply + Send + Sync + 'static,
-) -> SocketOptions {
-    SocketOptions::new().security(Security::null_authenticated("lan", authenticator))
-}
-
-fn accepted() -> ZapReply {
-    ZapReply::Ok {
-        user_id: Frame::from("local"),
-        metadata: Metadata::new(),
-    }
-}
-
-#[test]
-fn an_accepted_peer_talks_and_zap_saw_its_address() {
-    let (seen, requests) = mpsc::channel();
-    let context = Context::new().unwrap();
-    let mut pull = context
-        .socket_with::<Pull>(guarded(move |request: &ZapRequest| {
-            let _ = seen.send(request.clone());
-            accepted()
-        }))
-        .unwrap();
-    let bound = pull.bind(free_endpoint()).unwrap();
-    let mut push = context.socket::<Push>().unwrap();
-    push.connect(&bound).unwrap();
-    push.send("let in").unwrap();
-    assert_eq!(
-        within(FIVE, move || pull.recv().unwrap()),
-        Message::from("let in")
-    );
-    let request = requests.recv_timeout(FIVE).unwrap();
-    assert_eq!(request.credentials, ZapCredentials::Null);
-    assert_eq!(request.domain, Frame::from("lan"));
-    assert_eq!(request.address, "127.0.0.1");
+/// A NULL socket that asks the handler: one with a domain.
+fn guarded() -> SocketOptions {
+    SocketOptions::new().zap_domain(ZapDomain::new("lan").unwrap())
 }
 
 #[test]
 fn a_denied_peer_hears_400_and_gets_nothing_through() {
     let context = Context::new().unwrap();
-    let mut pull = context
-        .socket_with::<Pull>(guarded(|_: &ZapRequest| ZapReply::AuthenticationFailure))
-        .unwrap();
+    let _handler = ZapHandler::denying(&context);
+    let mut pull = context.socket_with::<Pull>(guarded()).unwrap();
     let mut server = pull.monitor();
     let bound = pull.bind(free_endpoint()).unwrap();
     let mut push = context.socket::<Push>().unwrap();
@@ -105,9 +59,8 @@ fn a_denied_peer_hears_400_and_gets_nothing_through() {
 #[test]
 fn a_temporary_failure_closes_without_a_word() {
     let context = Context::new().unwrap();
-    let mut pull = context
-        .socket_with::<Pull>(guarded(|_: &ZapRequest| ZapReply::TemporaryFailure))
-        .unwrap();
+    let _handler = ZapHandler::serve(&context, |_| ZapReply::TemporaryFailure);
+    let mut pull = context.socket_with::<Pull>(guarded()).unwrap();
     let bound = pull.bind(free_endpoint()).unwrap();
     let mut push = context.socket::<Push>().unwrap();
     let mut client = push.monitor();
@@ -121,9 +74,8 @@ fn a_temporary_failure_closes_without_a_word() {
 #[test]
 fn a_zmtp_1_0_peer_is_refused() {
     let context = Context::new().unwrap();
-    let mut pull = context
-        .socket_with::<Pull>(guarded(|_: &ZapRequest| accepted()))
-        .unwrap();
+    let _handler = ZapHandler::accepting(&context, "local");
+    let mut pull = context.socket_with::<Pull>(guarded()).unwrap();
     let mut server = pull.monitor();
     let bound = pull.bind(free_endpoint()).unwrap();
     let mut legacy = TcpStream::connect(bound.tcp_addr().unwrap()).unwrap();

@@ -6,7 +6,7 @@ use zmtp::{
     ServerConfig, SocketType, ZapReply,
 };
 
-// A PLAIN server whose authenticator accepts everyone, so the fuzzer can
+// A PLAIN server whose ZAP handler accepts everyone, so the fuzzer can
 // reach INITIATE and the traffic after it.
 fuzz_target!(|data: &[u8]| {
     let identity = Identity::new(Vec::new()).expect("empty identity");

@@ -1,18 +1,17 @@
-//! PLAIN (RFC 24) and authentication (RFC 27) on zmq-core connections,
+//! PLAIN (RFC 24) and its ZAP handler (RFC 27) on zmq-core connections,
 //! against libzmq and against ourselves.
 
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use zmq_core::{
-    Connection, ConnectionConfig, Context, Listener, Reconnect, Security, ZapResponder,
-};
+use zmq_core::{Connection, ConnectionConfig, Context, Listener, Reconnect, Security};
 use zmq_interop::libzmq::{self, Kind, Socket};
+use zmq_interop::serve_zap;
 use zmq_test_ports::free_port;
 use zmtp::{
     Credential, Frame, Identity, Message, Metadata, PlainCredentials, SocketType, ZapCredentials,
-    ZapReply, ZapRequest,
+    ZapDomain, ZapReply, ZapRequest,
 };
 
 const FIVE: Duration = Duration::from_secs(5);
@@ -58,10 +57,17 @@ fn accept_ok(user: &'static str) -> impl Fn(&ZapRequest) -> ZapReply + Send + Sy
     }
 }
 
-fn plain_server(security: Security) -> (Context, Listener) {
+/// A PLAIN server in `domain` whose context's ZAP handler answers with
+/// what `decide` says.
+fn plain_server(
+    domain: &'static str,
+    decide: impl FnMut(&ZapRequest) -> ZapReply + Send + 'static,
+) -> (Context, Listener) {
     let context = Context::new().unwrap();
+    serve_zap(&context, decide);
     let config = ConnectionConfig {
-        security,
+        security: Security::PlainServer,
+        zap_domain: ZapDomain::new(domain).unwrap(),
         ..ConnectionConfig::new(SocketType::Router)
     };
     let listener = context.bind(free_port(), config).unwrap();
@@ -114,8 +120,7 @@ fn our_plain_client_is_rejected_by_libzmq() {
 
 #[test]
 fn libzmq_plain_client_authenticates_with_us() {
-    let (_context, mut listener) =
-        plain_server(Security::plain_server("global", accept_ok("user-1")));
+    let (_context, mut listener) = plain_server("global", accept_ok("user-1"));
     let dealer = Socket::new(Kind::Dealer);
     dealer.set_plain_client(b"admin", b"hunter2");
     dealer.connect(listener.local_addr());
@@ -132,13 +137,12 @@ fn libzmq_plain_client_authenticates_with_us() {
 }
 
 #[test]
-fn the_authenticator_sees_the_request() {
+fn the_zap_handler_sees_the_request() {
     let (seen, requests) = mpsc::channel();
-    let authenticator = move |request: &ZapRequest| {
-        seen.send(request.clone()).unwrap();
+    let (_context, listener) = plain_server("global", move |request| {
+        let _ = seen.send(request.clone());
         ZapReply::TemporaryFailure
-    };
-    let (_context, listener) = plain_server(Security::plain_server("global", authenticator));
+    });
     let dealer = Socket::new(Kind::Dealer);
     dealer.set_plain_client(b"admin", b"hunter2");
     dealer.connect(listener.local_addr());
@@ -156,18 +160,17 @@ fn the_authenticator_sees_the_request() {
 fn rejected_clients_never_arrive() {
     let (asked, questions) = mpsc::channel();
     let judge = accept_ok("user");
-    let authenticator = move |request: &ZapRequest| {
-        asked.send(request.credentials.clone()).unwrap();
+    let (_context, mut listener) = plain_server("", move |request| {
+        let _ = asked.send(request.credentials.clone());
         judge(request)
-    };
-    let (_context, mut listener) = plain_server(Security::plain_server("", authenticator));
+    });
     let dealer = Socket::new(Kind::Dealer);
     dealer.set_plain_client(b"admin", b"wrong");
     dealer.connect(listener.local_addr());
     assert_eq!(
         questions.recv_timeout(FIVE).unwrap(),
         ZapCredentials::Plain(credentials("wrong")),
-        "the authenticator was asked"
+        "the ZAP handler was asked"
     );
     thread::sleep(Duration::from_millis(200));
     assert!(
@@ -176,24 +179,17 @@ fn rejected_clients_never_arrive() {
     );
 }
 
-/// Answers from another thread, after a delay.
-struct SlowAuthenticator;
-
-impl zmq_core::Authenticator for SlowAuthenticator {
-    fn authenticate(&self, _request: ZapRequest, respond: ZapResponder) {
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(100));
-            respond.respond(ZapReply::Ok {
-                user_id: Frame::from("slow"),
-                metadata: Metadata::new(),
-            });
-        });
-    }
-}
-
+/// The connection has long been waiting for the reply when it comes, so
+/// the reply itself must wake it.
 #[test]
-fn authenticators_may_answer_later_from_another_thread() {
-    let (_context, mut listener) = plain_server(Security::plain_server("", SlowAuthenticator));
+fn the_zap_handler_may_answer_later() {
+    let (_context, mut listener) = plain_server("", |_| {
+        thread::sleep(Duration::from_millis(100));
+        ZapReply::Ok {
+            user_id: Frame::from("slow"),
+            metadata: Metadata::new(),
+        }
+    });
     let dealer = Socket::new(Kind::Dealer);
     dealer.set_plain_client(b"admin", b"hunter2");
     dealer.connect(listener.local_addr());
@@ -204,28 +200,9 @@ fn authenticators_may_answer_later_from_another_thread() {
     );
 }
 
-/// Forgets to answer.
-struct ForgetfulAuthenticator;
-
-impl zmq_core::Authenticator for ForgetfulAuthenticator {
-    fn authenticate(&self, _request: ZapRequest, respond: ZapResponder) {
-        drop(respond);
-    }
-}
-
-#[test]
-fn an_unanswered_request_rejects_the_client() {
-    let (_context, listener) = plain_server(Security::plain_server("", ForgetfulAuthenticator));
-    let ours = Context::new().unwrap();
-    let connection = ours.connect(listener.local_addr(), plain_client("hunter2"));
-    let (_connection, next) = recv(connection);
-    assert_eq!(next, None, "treated as an internal error (500)");
-    drop(listener);
-}
-
 #[test]
 fn our_plain_client_and_server_talk_to_each_other() {
-    let (_context, mut listener) = plain_server(Security::plain_server("", accept_ok("me")));
+    let (_context, mut listener) = plain_server("", accept_ok("me"));
     let ours = Context::new().unwrap();
     let mut client = ours.connect(listener.local_addr(), plain_client("hunter2"));
     client.tx.send_blocking(Message::from("hi")).unwrap();
@@ -244,7 +221,7 @@ fn our_plain_client_and_server_talk_to_each_other() {
 
 #[test]
 fn a_null_client_cannot_reach_a_plain_server() {
-    let (_context, mut listener) = plain_server(Security::plain_server("", accept_ok("me")));
+    let (_context, mut listener) = plain_server("", accept_ok("me"));
     let ours = Context::new().unwrap();
     let config = ConnectionConfig {
         reconnect: Reconnect::Never,

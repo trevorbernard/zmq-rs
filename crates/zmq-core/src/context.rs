@@ -16,7 +16,7 @@ use atomic_waker::AtomicWaker;
 use zmq_pipe::{Hwm, Reader, TryRecvError, Writer, pipe, pipe_conflated};
 use zmtp::{
     Established, Frame, Identity, InvalidName, Message, MessageMetadata, Metadata, PropertyName,
-    SocketType, Ttl, Version,
+    SocketType, Ttl, Version, ZapDomain,
 };
 
 #[cfg(unix)]
@@ -53,7 +53,7 @@ struct Inner {
     next: AtomicUsize,
     /// The `inproc` names bound in this context, and connections waiting
     /// for a name to be bound.
-    inproc: Mutex<InprocRegistry>,
+    inproc: Arc<Mutex<InprocRegistry>>,
     termination: Termination,
 }
 
@@ -132,7 +132,7 @@ struct PendingConnect {
 
 /// What one end of an `inproc` connection tells the other: what a
 /// handshake would, and how much it buffers. Not its whole config, which
-/// holds the socket's monitors and authenticator and would keep them alive
+/// holds the socket's monitors and would keep them alive
 /// as long as the name.
 #[derive(Debug)]
 struct InprocEnd {
@@ -199,6 +199,15 @@ pub struct ConnectionConfig {
     pub linger: SharedLinger,
     /// The security mechanism, NULL by default.
     pub security: Security,
+    /// The ZAP domain a server authenticates in (`ZMQ_ZAP_DOMAIN`), none
+    /// by default. A NULL socket asks the ZAP handler only with one.
+    pub zap_domain: ZapDomain,
+    /// Whether a peer is refused when the domain calls for the ZAP handler
+    /// and none is bound (`ZMQ_ZAP_ENFORCE_DOMAIN`), off by default.
+    pub zap_enforce_domain: bool,
+    /// Where connections find the ZAP handler: the context sets it when
+    /// it binds or connects with this config.
+    pub zap_handler: ZapHandler,
     /// ZMTP 3.1 heartbeats, off by default.
     pub heartbeat: Option<Heartbeat>,
     /// TCP keepalive probes, off by default.
@@ -734,6 +743,78 @@ impl InprocListener {
     }
 }
 
+/// The `inproc` name of a context's ZAP handler (RFC 27).
+const ZAP_ENDPOINT: &str = "zeromq.zap.01";
+
+/// Where a connection finds its context's ZAP handler: the REP or ROUTER
+/// socket bound at `inproc://zeromq.zap.01`, which says whether a peer may
+/// connect. A connection looks when it has a peer to ask about, so a
+/// handler bound after the connection's socket is found, and one since
+/// closed is not.
+///
+/// One that belongs to no context, the default, finds none.
+#[derive(Debug, Clone, Default)]
+pub struct ZapHandler(Weak<Mutex<InprocRegistry>>);
+
+impl ZapHandler {
+    /// A new pipe pair to the handler, as libzmq's
+    /// `session_base_t::zap_connect` makes one for each connection: without
+    /// limit either way, and without the hello and disconnect messages of
+    /// an `inproc` connection. `None` if no handler is bound.
+    ///
+    /// A SERVER bound there is asked, as libzmq asks one, and never
+    /// answers: it drops a message of several frames, as a ZAP request
+    /// is, so the request is dropped here. libzmq aborts on a socket of
+    /// any other type bound there; it is no handler here.
+    pub(crate) fn connect(&self) -> Option<Connection> {
+        let registry = self.0.upgrade()?;
+        // A panic in an `inproc` bind or connect can leave the registry
+        // without connections that were waiting. Whether the handler is
+        // bound is read all the same: a name is recorded last.
+        let mut registry = registry.lock().unwrap_or_else(PoisonError::into_inner);
+        let binding = registry
+            .bound
+            .get_mut(ZAP_ENDPOINT)
+            .filter(|binding| !binding.connections.is_closed())
+            .filter(|binding| {
+                matches!(
+                    binding.end.socket_type,
+                    SocketType::Rep | SocketType::Router | SocketType::Server
+                )
+            })?;
+        let (tx, server_rx) = message_pipe(Hwm::Unlimited, false);
+        let (server_tx, rx) = message_pipe(Hwm::Unlimited, false);
+        let client = Connection {
+            tx,
+            rx: Inbound::new(rx),
+            peer: PeerSlot::default(),
+        };
+        let server = Connection {
+            tx: server_tx,
+            rx: Inbound::new(server_rx),
+            peer: PeerSlot::default(),
+        };
+        // A peer without an identity, which a ROUTER names itself, as it
+        // does libzmq's session, which sends it an empty one.
+        server.peer.set(introduce(&InprocEnd {
+            socket_type: SocketType::Dealer,
+            identity: Identity::default(),
+            send_hwm: Hwm::Unlimited,
+            recv_hwm: Hwm::Unlimited,
+            conflate_inbound: false,
+            conflate_outbound: false,
+            hello_message: Frame::new(),
+            disconnect_message: Frame::new(),
+        }));
+        client.peer.set(introduce(&binding.end));
+        if binding.end.socket_type == SocketType::Server {
+            return Some(client);
+        }
+        binding.connections.try_send(server).ok()?;
+        Some(client)
+    }
+}
+
 /// One direction of a connection: only the latest message if `conflate`,
 /// otherwise up to `hwm`.
 pub(crate) fn message_pipe(hwm: Hwm, conflate: bool) -> (Writer<Message>, Reader<Message>) {
@@ -814,6 +895,9 @@ impl ConnectionConfig {
             immediate: false,
             linger: SharedLinger::default(),
             security: Security::default(),
+            zap_domain: ZapDomain::default(),
+            zap_enforce_domain: false,
+            zap_handler: ZapHandler::default(),
             heartbeat: None,
             tcp_keepalive: None,
             tcp: TcpTuning::default(),
@@ -847,7 +931,7 @@ impl Context {
             inner: Arc::new(Inner {
                 io_threads,
                 next: AtomicUsize::new(0),
-                inproc: Mutex::default(),
+                inproc: Arc::default(),
                 termination: Termination::default(),
             }),
         })
@@ -952,8 +1036,9 @@ impl Context {
         listener: StreamListener,
         cleanup: Option<IpcCleanup>,
         endpoint: String,
-        config: ConnectionConfig,
+        mut config: ConnectionConfig,
     ) -> (Accepted, mpsc::Receiver<()>) {
+        config.zap_handler = self.zap_handler();
         config.monitor.emit(&endpoint, EventKind::Listening);
         let (writer, connections) = accept_queue(config.socket_type);
         let (closing, closed) = mpsc::channel();
@@ -1070,6 +1155,11 @@ impl Context {
         client
     }
 
+    /// Where this context's connections find its ZAP handler.
+    fn zap_handler(&self) -> ZapHandler {
+        ZapHandler(Arc::downgrade(&self.inner.inproc))
+    }
+
     /// Unlike the crate's other locks, this one refuses a poisoned mutex: a
     /// bind drains `pending` before it records the name, so a panic part
     /// way through would lose connections or orphan them. Never called
@@ -1103,7 +1193,8 @@ impl Context {
         self.connect_to(Address::IpcAbstract(name.to_owned()), config)
     }
 
-    pub(crate) fn connect_to(&self, addr: Address, config: ConnectionConfig) -> Connection {
+    pub(crate) fn connect_to(&self, addr: Address, mut config: ConnectionConfig) -> Connection {
+        config.zap_handler = self.zap_handler();
         let (connection, pipes) = SessionPipes::new(&config);
         self.io_thread()
             .send(IoCommand::Connect(Box::new(ConnectRequest {
@@ -1118,7 +1209,12 @@ impl Context {
     /// a handshake completes, a new [`Connection`] arrives on the returned
     /// queue, and it closes when that connection breaks. The queue's
     /// reader going away ends the session.
-    pub(crate) fn connect_immediate(&self, addr: Address, config: ConnectionConfig) -> Accepted {
+    pub(crate) fn connect_immediate(
+        &self,
+        addr: Address,
+        mut config: ConnectionConfig,
+    ) -> Accepted {
+        config.zap_handler = self.zap_handler();
         let (writer, connections) = accept_queue(config.socket_type);
         self.io_thread()
             .send(IoCommand::Connect(Box::new(ConnectRequest {

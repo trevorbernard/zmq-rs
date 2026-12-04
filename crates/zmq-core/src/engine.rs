@@ -8,7 +8,7 @@
 
 use std::io::{self, Read};
 use std::mem;
-use std::sync::{Arc, mpsc};
+
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -16,11 +16,11 @@ use zmq_pipe::{Reader, ReaderGone, TrySendError, Writer};
 use zmtp::{
     Command, CurveClient, CurveClientStep, CurveCodec, CurveError, CurveServer, CurveServerStep,
     DecodeError, Decoder, DecoderConfig, Encoder, Established, Frame, Greeting, GreetingConfig,
-    GreetingError, Group, HandshakeError, Incoming, LegacyPeers, Membership, Message,
-    MessageMetadata, NullHandshake, NullZapConfig, PeerGreeting, PendingCurveAuthentication,
-    PendingNullAuthentication, PendingPlainAuthentication, Ping, PingContext, PlainClient,
-    PlainClientStep, PlainServer, PlainServerStep, ReadInto, Role, ServerConfig, SocketType,
-    Subscription, Ttl, Version, ZapFailure, ZapReply, ZapRequest,
+    GreetingError, Group, HandshakeError, Incoming, InvalidZapReply, LegacyPeers, Membership,
+    Message, MessageMetadata, NullHandshake, NullZapConfig, PeerGreeting,
+    PendingCurveAuthentication, PendingNullAuthentication, PendingPlainAuthentication, Ping,
+    PingContext, PlainClient, PlainClientStep, PlainServer, PlainServerStep, ReadInto, Role,
+    ServerConfig, SocketType, Subscription, Ttl, Version, ZapFailure, ZapReply, ZapRequest,
 };
 
 use crate::context::PeerSlot;
@@ -28,10 +28,7 @@ use crate::monitor::{ProtocolDetail, ProtocolError};
 use crate::output::Output;
 use crate::socks::{SocksClient, SocksError};
 use crate::transport::Stream;
-use crate::{
-    Authenticator, ConnectionConfig, HandshakeFailure, MessageProperties, Security, Topics,
-    ZapResponder,
-};
+use crate::{Connection, ConnectionConfig, HandshakeFailure, MessageProperties, Security, Topics};
 
 /// The shortest PING interval, so one below a millisecond cannot spin.
 const MIN_PING_INTERVAL: Duration = Duration::from_millis(1);
@@ -40,6 +37,11 @@ const MIN_PING_INTERVAL: Duration = Duration::from_millis(1);
 /// A drive that starts below it takes [`MIN_MESSAGES_PER_DRIVE`] all the
 /// same.
 const MAX_PENDING_OUTPUT: usize = 64 * 1024;
+
+/// How much of a client is read while a ZAP handler has yet to answer
+/// about it. It is read to learn that the client has gone, and one that
+/// waits for its answer sends no more than the rest of its handshake.
+const UNANSWERED_INPUT: usize = 8 * 1024;
 
 /// So a stream of large messages writes more than one per event-loop pass:
 /// one 64 KiB message a drive ran tcp at 36k msg/s where two reach 42k.
@@ -70,6 +72,9 @@ pub(crate) struct Engine {
     deadlines: Deadlines,
     /// Boxes and unboxes every frame once a CURVE handshake is done.
     curve: Option<CurveCodec>,
+    /// A peer was refused for want of a ZAP handler and the monitors are
+    /// yet to hear of it.
+    unreported_refusal: bool,
 }
 
 /// When the engine must act or give up, all `None` while not applicable.
@@ -142,26 +147,24 @@ enum State {
 enum Mechanism {
     Null(NullHandshake),
     PlainClient(PlainClient),
-    PlainServer {
-        server: PlainServer,
-        authenticator: Arc<dyn Authenticator>,
-    },
+    PlainServer(PlainServer),
     CurveClient(Box<CurveClient>),
     CurveServer(Box<CurveServer>),
-    /// A server waiting for its authenticator's answer.
+    /// A server waiting for the ZAP handler's reply to its request.
     Authenticating {
         pending: Pending,
-        reply: mpsc::Receiver<ZapReply>,
+        /// The pipes to the handler, this connection's own. `None` when a
+        /// handler was required and none is bound: nothing will answer.
+        handler: Option<Box<Connection>>,
+        /// What the reply must repeat.
+        request_id: Frame,
     },
 }
 
 /// A server handshake waiting for ZAP, by mechanism.
 enum Pending {
     Null(PendingNullAuthentication),
-    Plain {
-        pending: PendingPlainAuthentication,
-        authenticator: Arc<dyn Authenticator>,
-    },
+    Plain(PendingPlainAuthentication),
     Curve(Box<PendingCurveAuthentication>),
 }
 
@@ -187,6 +190,10 @@ pub(crate) enum EngineError {
     Curve(CurveError),
     /// A SOCKS5 proxy did not connect us.
     Proxy(#[expect(dead_code, reason = "shown when the error is debugged")] SocksError),
+    /// The ZAP handler was to be asked about the peer and none is bound.
+    NoZapHandler,
+    /// The ZAP handler's reply is not one.
+    Zap(InvalidZapReply),
     /// A REQ was sent something that is not framed as a reply.
     NotAReply,
 }
@@ -237,9 +244,13 @@ impl EngineError {
             Self::Greeting(err) => protocol(ProtocolDetail::Greeting(err.clone())),
             Self::Decode(err) => protocol(ProtocolDetail::Decode(err.clone())),
             Self::Curve(err) => protocol(ProtocolDetail::Curve(*err)),
-            Self::Io(_) | Self::PeerClosed | Self::Timeout | Self::Proxy(_) | Self::NotAReply => {
-                HandshakeFailure::NoDetail
-            }
+            Self::Zap(err) => protocol(ProtocolDetail::Zap(err.clone())),
+            Self::Io(_)
+            | Self::PeerClosed
+            | Self::Timeout
+            | Self::Proxy(_)
+            | Self::NotAReply
+            | Self::NoZapHandler => HandshakeFailure::NoDetail,
         }
     }
 
@@ -292,15 +303,17 @@ impl Engine {
         socks: Option<SocksClient>,
     ) -> Self {
         let mechanism = match &config.security {
+            // libzmq refuses ZMTP 1.0 and 2.0 peers whenever ZAP is in use,
+            // which for NULL is whenever there is a domain, handler or none.
             Security::Null => zmtp::Mechanism::Null {
-                legacy_peers: LegacyPeers::Allow,
-            },
-            // libzmq refuses ZMTP 1.0 and 2.0 peers whenever ZAP is in use.
-            Security::NullAuthenticated { .. } => zmtp::Mechanism::Null {
-                legacy_peers: LegacyPeers::Refuse,
+                legacy_peers: if config.zap_domain.is_empty() {
+                    LegacyPeers::Allow
+                } else {
+                    LegacyPeers::Refuse
+                },
             },
             Security::PlainClient(_) => zmtp::Mechanism::Plain(Role::Client),
-            Security::PlainServer { .. } => zmtp::Mechanism::Plain(Role::Server),
+            Security::PlainServer => zmtp::Mechanism::Plain(Role::Server),
             Security::CurveClient { .. } => zmtp::Mechanism::Curve(Role::Client),
             Security::CurveServer { .. } => zmtp::Mechanism::Curve(Role::Server),
         };
@@ -331,6 +344,7 @@ impl Engine {
             write_failed: false,
             deadlines: Deadlines::default(),
             curve: None,
+            unreported_refusal: false,
         }
     }
 
@@ -405,6 +419,13 @@ impl Engine {
                 .map_err(EngineError::Curve),
             None => Ok(encoder.encode_command(body, &mut self.out.buf).is_ok()),
         }
+    }
+
+    /// Whether a peer was refused for want of a ZAP handler since this
+    /// was last asked: libzmq reports it at once, though a NULL
+    /// connection then stays until its handshake times out.
+    pub(crate) fn take_refusal(&mut self) -> bool {
+        mem::take(&mut self.unreported_refusal)
     }
 
     /// Whether the handshake has completed and messages are flowing.
@@ -576,7 +597,7 @@ impl Engine {
     ) -> Result<bool, EngineError> {
         match mem::replace(&mut self.state, State::Failed) {
             State::Proxy { socks, greeting } => self.receive_proxy(socks, greeting),
-            State::Greeting(greeting) => self.receive_greeting(greeting, cx),
+            State::Greeting(greeting) => self.receive_greeting(greeting),
             State::Handshake { mechanism, decoder } => {
                 self.receive_handshake(mechanism, decoder, pipes, cx)
             }
@@ -642,11 +663,7 @@ impl Engine {
         Ok(true)
     }
 
-    fn receive_greeting(
-        &mut self,
-        mut greeting: Greeting,
-        cx: &mut Context<'_>,
-    ) -> Result<bool, EngineError> {
+    fn receive_greeting(&mut self, mut greeting: Greeting) -> Result<bool, EngineError> {
         let mut buf = [0u8; 64];
         let n = match self.stream.read(&mut buf) {
             Ok(0) => return Err(EngineError::PeerClosed),
@@ -667,7 +684,7 @@ impl Engine {
             self.state = State::Greeting(greeting);
             return Ok(true);
         };
-        let mechanism = self.start_mechanism(&peer, cx)?;
+        let mechanism = self.start_mechanism(&peer)?;
         let mut decoder = Decoder::new(
             peer.version(),
             DecoderConfig {
@@ -685,46 +702,57 @@ impl Engine {
         Ok(true)
     }
 
-    /// What a CURVE server asks about clients, if anything. NULL and PLAIN
-    /// servers keep theirs in their [`Mechanism`], as they always have one.
-    fn curve_authenticator(&self) -> Option<&dyn Authenticator> {
-        match &self.config.security {
-            Security::CurveServer { authenticator, .. } => authenticator.as_deref(),
-            Security::Null
-            | Security::NullAuthenticated { .. }
-            | Security::PlainClient(_)
-            | Security::PlainServer { .. }
-            | Security::CurveClient { .. } => None,
-        }
-    }
-
     /// Starts the configured mechanism once the greeting is done.
-    fn start_mechanism(
-        &mut self,
-        peer: &PeerGreeting,
-        cx: &mut Context<'_>,
-    ) -> Result<Mechanism, EngineError> {
+    fn start_mechanism(&mut self, peer: &PeerGreeting) -> Result<Mechanism, EngineError> {
         let config = &self.config;
+        let server = || ServerConfig {
+            socket_type: config.socket_type,
+            identity: config.identity.clone(),
+            metadata: config.metadata.clone(),
+            domain: config.zap_domain.clone().into(),
+            peer_address: self.stream.zap_address(),
+        };
         let mechanism = match &config.security {
-            Security::NullAuthenticated {
-                domain,
-                authenticator,
-            } => {
-                let zap = NullZapConfig {
-                    domain: domain.clone(),
-                    peer_address: self.stream.zap_address(),
-                };
-                let started = NullHandshake::start_authenticated(
-                    config.socket_type,
-                    &config.identity,
-                    &config.metadata,
-                    zap,
-                    peer,
-                );
-                // READY waits for the authenticator; nothing is read meanwhile.
-                started.map(|(pending, request)| {
-                    ask(&**authenticator, request, Pending::Null(pending), cx)
-                })
+            // A NULL socket asks the ZAP handler only with a domain, and
+            // with no handler bound goes on without asking, unless the
+            // domain is enforced.
+            Security::Null if !config.zap_domain.is_empty() => {
+                let handler = config.zap_handler.connect();
+                if handler.is_none() && !config.zap_enforce_domain {
+                    NullHandshake::start(
+                        config.socket_type,
+                        &config.identity,
+                        &config.metadata,
+                        peer,
+                        &mut self.out.buf,
+                    )
+                    .map(Mechanism::Null)
+                } else {
+                    let zap = NullZapConfig {
+                        domain: config.zap_domain.clone().into(),
+                        peer_address: self.stream.zap_address(),
+                    };
+                    // READY waits for the handler; nothing is read
+                    // meanwhile. With none to ask, libzmq reports the
+                    // failure and sends nothing more, so that the peer
+                    // waits out its handshake timeout, and ours: so do we.
+                    self.unreported_refusal = handler.is_none();
+                    NullHandshake::start_authenticated(
+                        config.socket_type,
+                        &config.identity,
+                        &config.metadata,
+                        zap,
+                        peer,
+                    )
+                    .map(|(pending, request)| match handler {
+                        Some(handler) => ask(handler, &request, Pending::Null(pending)),
+                        None => Mechanism::Authenticating {
+                            pending: Pending::Null(pending),
+                            handler: None,
+                            request_id: request.request_id,
+                        },
+                    })
+                }
             }
             Security::Null => NullHandshake::start(
                 config.socket_type,
@@ -743,26 +771,7 @@ impl Engine {
                 &mut self.out.buf,
             )
             .map(Mechanism::PlainClient),
-            Security::PlainServer {
-                domain,
-                authenticator,
-            } => {
-                let peer_address = self.stream.zap_address();
-                PlainServer::start(
-                    ServerConfig {
-                        socket_type: config.socket_type,
-                        identity: config.identity.clone(),
-                        metadata: config.metadata.clone(),
-                        domain: domain.clone(),
-                        peer_address,
-                    },
-                    peer,
-                )
-                .map(|server| Mechanism::PlainServer {
-                    server,
-                    authenticator: Arc::clone(authenticator),
-                })
-            }
+            Security::PlainServer => PlainServer::start(server(), peer).map(Mechanism::PlainServer),
             Security::CurveClient {
                 keypair,
                 server_key,
@@ -776,25 +785,13 @@ impl Engine {
                 &mut self.out.buf,
             )
             .map(|client| Mechanism::CurveClient(Box::new(client))),
-            Security::CurveServer {
-                keypair, domain, ..
-            } => CurveServer::start(
-                ServerConfig {
-                    socket_type: config.socket_type,
-                    identity: config.identity.clone(),
-                    metadata: config.metadata.clone(),
-                    domain: domain.clone(),
-                    peer_address: self.stream.zap_address(),
-                },
-                keypair,
-                peer,
-            )
-            .map(|server| Mechanism::CurveServer(Box::new(server))),
+            Security::CurveServer { keypair } => CurveServer::start(server(), keypair, peer)
+                .map(|server| Mechanism::CurveServer(Box::new(server))),
         };
         mechanism.map_err(EngineError::Handshake)
     }
 
-    /// Advances the handshake: takes an authenticator's answer, or handles
+    /// Advances the handshake: takes the ZAP handler's reply, or handles
     /// the next command. Publishes the peer once established.
     fn receive_handshake(
         &mut self,
@@ -804,34 +801,44 @@ impl Engine {
         cx: &mut Context<'_>,
     ) -> Result<bool, EngineError> {
         let step = match mechanism {
-            // Nothing is read while the authenticator decides.
-            Mechanism::Authenticating { pending, reply } => {
-                let answer = match reply.try_recv() {
-                    Ok(answer) => answer,
-                    Err(mpsc::TryRecvError::Empty) => {
-                        self.state = State::Handshake {
-                            mechanism: Mechanism::Authenticating { pending, reply },
-                            decoder,
-                        };
-                        return Ok(false);
-                    }
-                    // Dropped unanswered: an internal error, as ZAP's 500.
-                    Err(mpsc::TryRecvError::Disconnected) => ZapReply::InternalError,
+            Mechanism::Authenticating {
+                pending,
+                mut handler,
+                request_id,
+            } => {
+                let reply = handler.as_mut().map(|handler| handler.rx.poll_recv(cx));
+                let Some(Poll::Ready(Some(reply))) = reply else {
+                    // No reply yet. One never comes from a handler that
+                    // has gone, or when none was bound: the connection is
+                    // left to its handshake timeout, as libzmq leaves it,
+                    // unless the client goes first. That is learnt by
+                    // reading, though nothing read is looked at before
+                    // the reply, and no more is read than a client that
+                    // waits for its answer sends.
+                    let read = if decoder.buffered() < UNANSWERED_INPUT {
+                        self.fill(&mut decoder)
+                    } else {
+                        Ok(false)
+                    };
+                    self.state = State::Handshake {
+                        mechanism: Mechanism::Authenticating {
+                            pending,
+                            handler,
+                            request_id,
+                        },
+                        decoder,
+                    };
+                    return read;
                 };
+                let answer = ZapReply::parse(&reply, &request_id).map_err(EngineError::Zap)?;
                 match pending {
                     Pending::Null(pending) => {
                         let handshake = pending.reply(answer, &mut self.out.buf);
                         Step::Continue(Mechanism::Null(self.handshake_result(handshake)?))
                     }
-                    Pending::Plain {
-                        pending,
-                        authenticator,
-                    } => {
+                    Pending::Plain(pending) => {
                         let server = pending.reply(answer, &mut self.out.buf);
-                        Step::Continue(Mechanism::PlainServer {
-                            server: self.handshake_result(server)?,
-                            authenticator,
-                        })
+                        Step::Continue(Mechanism::PlainServer(self.handshake_result(server)?))
                     }
                     Pending::Curve(pending) => {
                         let result = pending.reply(answer, &mut self.out.buf);
@@ -841,7 +848,7 @@ impl Engine {
                 }
             }
             mechanism => match decoder.decode().map_err(EngineError::Decode)? {
-                Some(item) => self.handshake_step(mechanism, item, cx)?,
+                Some(item) => self.handshake_step(mechanism, item)?,
                 None => {
                     let read = self.fill(&mut decoder);
                     self.state = State::Handshake { mechanism, decoder };
@@ -929,7 +936,6 @@ impl Engine {
         &mut self,
         mechanism: Mechanism,
         item: Incoming,
-        cx: &mut Context<'_>,
     ) -> Result<Step, EngineError> {
         Ok(match mechanism {
             Mechanism::Null(handshake) => {
@@ -947,18 +953,19 @@ impl Engine {
                     }
                 }
             }
-            Mechanism::PlainServer {
-                server,
-                authenticator,
-            } => {
+            Mechanism::PlainServer(server) => {
                 let result = server.receive(item, &mut self.out.buf);
                 match self.handshake_result(result)? {
                     PlainServerStep::Authenticate(pending, request) => {
-                        let pending = Pending::Plain {
-                            pending,
-                            authenticator: Arc::clone(&authenticator),
-                        };
-                        Step::Continue(ask(&*authenticator, request, pending, cx))
+                        // PLAIN is nothing without a handler to check the
+                        // password, so with none bound the client is
+                        // refused.
+                        let handler = self
+                            .config
+                            .zap_handler
+                            .connect()
+                            .ok_or(EngineError::NoZapHandler)?;
+                        Step::Continue(ask(handler, &request, Pending::Plain(pending)))
                     }
                     PlainServerStep::Established(established) => {
                         Step::Established(established, None)
@@ -983,15 +990,26 @@ impl Engine {
                         Step::Continue(Mechanism::CurveServer(Box::new(server)))
                     }
                     CurveServerStep::Authenticate(pending, request) => {
-                        match self.curve_authenticator() {
-                            Some(authenticator) => Step::Continue(ask(
-                                authenticator,
-                                request,
+                        let config = &self.config;
+                        // Enforcing with no domain asks nobody, as libzmq:
+                        // encryption without authentication.
+                        let handler = if config.zap_enforce_domain && config.zap_domain.is_empty() {
+                            None
+                        } else {
+                            let handler = config.zap_handler.connect();
+                            if handler.is_none() && config.zap_enforce_domain {
+                                return Err(EngineError::NoZapHandler);
+                            }
+                            handler
+                        };
+                        match handler {
+                            Some(handler) => Step::Continue(ask(
+                                handler,
+                                &request,
                                 Pending::Curve(Box::new(pending)),
-                                cx,
                             )),
-                            // No authenticator: any client that knows our
-                            // key is welcome, and nobody vouched for it.
+                            // Nobody to ask: any client that knows our key
+                            // is welcome, and nobody vouched for it.
                             None => {
                                 let accept = ZapReply::Ok {
                                     user_id: zmtp::Frame::new(),
@@ -1007,9 +1025,7 @@ impl Engine {
                 }
             }
             // Handled before decoding; nothing is read while waiting.
-            Mechanism::Authenticating { pending, reply } => {
-                Step::Continue(Mechanism::Authenticating { pending, reply })
-            }
+            mechanism @ Mechanism::Authenticating { .. } => Step::Continue(mechanism),
         })
     }
 
@@ -1222,17 +1238,17 @@ fn remember_membership(groups: &mut Topics, change: &Membership) {
     }
 }
 
-/// Asks `authenticator` about `request`, the handshake waiting in `pending`
-/// until the answer arrives and wakes the engine.
-fn ask(
-    authenticator: &dyn Authenticator,
-    request: ZapRequest,
-    pending: Pending,
-    cx: &Context<'_>,
-) -> Mechanism {
-    let (answer, reply) = mpsc::channel();
-    authenticator.authenticate(request, ZapResponder::new(answer, cx.waker().clone()));
-    Mechanism::Authenticating { pending, reply }
+/// Asks the ZAP handler about `request` over `handler`, this connection's
+/// pipes to it, the handshake waiting in `pending` for the reply.
+fn ask(mut handler: Connection, request: &ZapRequest, pending: Pending) -> Mechanism {
+    // The pipe has no limit. A handler that has gone since it was found
+    // never answers, and the handshake times out.
+    let _ = handler.tx.force_send(request.to_message());
+    Mechanism::Authenticating {
+        pending,
+        handler: Some(Box::new(handler)),
+        request_id: request.request_id.clone(),
+    }
 }
 
 /// Offers `message` to the socket. Returns it if the pipe is full, in which

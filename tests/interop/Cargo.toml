@@ -17,6 +17,7 @@ zmq = { path = "../../crates/zmq" }
 zmq-core.workspace = true
 zmq-pipe.workspace = true
 zmq-test-ports.workspace = true
+zmq-test-zap.workspace = true
 zmtp.workspace = true
 
 [dev-dependencies]

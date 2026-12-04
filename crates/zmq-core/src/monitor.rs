@@ -10,7 +10,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use zmq_pipe::{Hwm, Reader, RecvTimeoutError, TryRecvError, Writer, pipe};
-use zmtp::{CurveError, DecodeError, GreetingError, HandshakeError};
+use zmtp::{CurveError, DecodeError, GreetingError, HandshakeError, InvalidZapReply};
 
 /// Events a monitor holds before dropping new ones, as libzmq's monitor
 /// socket does at its default HWM.
@@ -81,6 +81,7 @@ pub(crate) enum ProtocolDetail {
     Handshake(HandshakeError),
     Decode(DecodeError),
     Curve(CurveError),
+    Zap(InvalidZapReply),
 }
 
 /// Which part of the protocol a [`ProtocolError`] is about.
@@ -95,6 +96,8 @@ pub enum ProtocolErrorKind {
     Decode,
     /// CURVE's own rules.
     Curve,
+    /// The ZAP handler's reply to the server that asked it about a peer.
+    Zap,
 }
 
 impl ProtocolError {
@@ -108,6 +111,7 @@ impl ProtocolError {
             ProtocolDetail::Handshake(_) => ProtocolErrorKind::Handshake,
             ProtocolDetail::Decode(_) => ProtocolErrorKind::Decode,
             ProtocolDetail::Curve(_) => ProtocolErrorKind::Curve,
+            ProtocolDetail::Zap(_) => ProtocolErrorKind::Zap,
         }
     }
 
@@ -117,6 +121,7 @@ impl ProtocolError {
             ProtocolDetail::Handshake(err) => err,
             ProtocolDetail::Decode(err) => err,
             ProtocolDetail::Curve(err) => err,
+            ProtocolDetail::Zap(err) => err,
         }
     }
 }
@@ -128,6 +133,7 @@ impl fmt::Display for ProtocolError {
             ProtocolErrorKind::Handshake => "handshake",
             ProtocolErrorKind::Decode => "framing",
             ProtocolErrorKind::Curve => "CURVE",
+            ProtocolErrorKind::Zap => "ZAP",
         };
         write!(f, "{part}: {}", self.detail())
     }

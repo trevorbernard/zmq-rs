@@ -65,6 +65,8 @@ Divergences that stand.
 | Aborts on a `ZMQ_CONNECT_ROUTING_ID` already in use | `Error::RoutingIdInUse` |
 | Aborts on a peer's group name over 255 octets | Disconnects the peer |
 | Aborts if `ZMQ_TOS` or `ZMQ_BUSY_POLL` cannot be set | Ignores the failure |
+| Aborts on a PLAIN server with `ZMQ_ZAP_ENFORCE_DOMAIN` and no ZAP domain, at its first client | Asks the ZAP handler, as without enforcing (`tests/interop/tests/zap_handler.rs`) |
+| Aborts on a socket bound at `inproc://zeromq.zap.01` that is not a REP, a ROUTER or a SERVER | No ZAP handler is bound |
 | A PING shorter than its TTL is read out of bounds | Refused |
 | A heartbeat TTL of 65.6 s or more overflows | Held without overflow |
 | CURVE's vouch is checked against the client's short-term key only | Also against the server's long-term key |
@@ -172,9 +174,9 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_IMMEDIATE` | `SocketOptions::immediate`, `set_immediate` | Same; Verified (`tests/interop/tests/options.rs`), and for `connect_peer`'s refusal (`tests/interop/tests/peerchannel.rs`) |
 | `ZMQ_XPUB_VERBOSE`, `ZMQ_XPUB_VERBOSER` | `Verbosity` | Same; Verified (`tests/interop/tests/options.rs`) |
 | `ZMQ_MECHANISM` | | Gap |
-| `ZMQ_PLAIN_SERVER`, `_USERNAME`, `_PASSWORD` | `Security::plain_server`, `Security::PlainClient` | Same; Verified with either as the server, either binding, every transport (`tests/interop/tests/mechanisms.rs`) |
+| `ZMQ_PLAIN_SERVER`, `_USERNAME`, `_PASSWORD` | `Security::PlainServer`, `Security::PlainClient` | Same; Verified with either as the server, either binding, every transport (`tests/interop/tests/mechanisms.rs`) |
 | `ZMQ_CURVE_SERVER`, `_PUBLICKEY`, `_SECRETKEY`, `_SERVERKEY` | `Security::curve_server`, `curve_client`, `Keypair` | Same; Verified as PLAIN is (`mechanisms.rs`) |
-| `ZMQ_ZAP_DOMAIN`, `ZMQ_ZAP_ENFORCE_DOMAIN` (d) | A domain comes only with an `Authenticator` | Gap, with the ZAP handler socket |
+| `ZMQ_ZAP_DOMAIN`, `ZMQ_ZAP_ENFORCE_DOMAIN` (d) | `SocketOptions::zap_domain`, `zap_enforce_domain`, `set_zap_domain`, `set_zap_enforce_domain`; a `ZapDomain` holds at most 255 octets, as the option does | Same; Verified for when each mechanism asks, and what becomes of a client with no handler bound (`tests/interop/tests/zap_handler.rs`) |
 | `ZMQ_PROBE_ROUTER` | `set_probe` on DEALER and ROUTER | Same; Gap on REQ |
 | `ZMQ_REQ_CORRELATE` | `set_correlation` | Same; Verified for what is sent and which reply is taken (`tests/interop/tests/options.rs`) |
 | `ZMQ_REQ_RELAXED` | Always | Exception; Verified against libzmq's REQ with it set, for when the socket is readable and writable, which reply it takes, and that a send refused for want of room abandons the request before it (`tests/interop/tests/req_poll.rs`) |
@@ -251,7 +253,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_join`, `zmq_leave`, `zmq_connect_peer` (d) | `join`, `leave`, `connect_peer` | Same |
 | `zmq_version`, `zmq_has` | | Gap |
 | `zmq_errno`, `zmq_strerror`, `zmq_atomic_counter_*`, `zmq_stopwatch_*`, `zmq_sleep`, `zmq_threadstart`, `zmq_threadclose` | | N/A |
-| The ZAP handler at `inproc://zeromq.zap.01`, consulted by every socket of the context | `Authenticator`, given to one socket | Gap |
+| The ZAP handler at `inproc://zeromq.zap.01`, consulted by every socket of the context | A REP or ROUTER bound there, which reads and writes RFC 27's frames, or `ZapRequest` and `ZapReply` made from them | Same; Verified for the request's frames, a reply's effect and a SERVER bound there, which never answers (`tests/interop/tests/zap_handler.rs`), and for a handler that answers wrongly or not at all by libzmq's `security_zap`, ported |
 
 ## Monitor events
 
@@ -264,7 +266,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `CONNECT_DELAYED`, `CLOSE_FAILED` | | Gap |
 | `MONITOR_STOPPED` | `MonitorStopped`, as `recv`'s error | Same |
 | `HANDSHAKE_SUCCEEDED`, `HANDSHAKE_FAILED_NO_DETAIL`, `_PROTOCOL`, `_AUTH` | `HandshakeSucceeded`, `HandshakeFailed` | Same |
-| The `ZMQ_PROTOCOL_ERROR_*` codes | Four kinds: greeting, handshake, decode, CURVE | Gap |
+| The `ZMQ_PROTOCOL_ERROR_*` codes | Five kinds: greeting, handshake, decode, CURVE, ZAP. A ZAP one holds an `InvalidZapReply`, which has each of libzmq's `ZMQ_PROTOCOL_ERROR_ZAP_*` | Gap for the others |
 | The mask of events asked for | Every event | Gap |
 | An event's local and remote address (d) | One endpoint | Gap |
 | `PIPES_STATS` (d) | | Gap |
@@ -285,10 +287,10 @@ known to fall short of the bar:
   - a SOCKS proxy that asks for a user name and password
   - an option on any socket type but the one named in its row
 - **libzmq's tests, as ported** (`crates/zmq/tests/libzmq/`), read
-  against the Reference's on 2026-11-22. Of 82, 46 have every case and
+  against the Reference's on 2026-11-22. Of 82, 48 have every case and
   assert what libzmq's assert. The others, by what keeps them from it:
   - **Cases left out**, for a Gap, an Exclusion or the API's shape:
-    `poller` (7 of 49), `security_zap` (12 of 30), `monitor` (3 of 10),
+    `poller` (7 of 49), `monitor` (3 of 10),
     `radio_dish` (9 of 16), `router_notify`, `connect_rid`,
     `unbind_wildcard`, `router_mandatory`, `security_curve`, `pair_tcp`,
     `client_server`, `channel`, `scatter_gather`, `spec_dealer`,
@@ -298,11 +300,11 @@ known to fall short of the bar:
   - **An Exception asserted** in place of libzmq's outcome:
     `router_mandatory`, `bind_src_address`, `reqrep_ipc`,
     `xpub_manual_last_value`, `hwm_pubsub`, `reconnect_options`,
-    `security_zap`, `security_no_zap_handler`, `invalid_rep`,
+    `invalid_rep`,
     `proxy_terminate` and `poller`.
   - **An assertion looser than libzmq's**, which is yet to be tightened
     or explained: which events a server's monitor reports, and how many,
-    in `security_curve` and `security_zap`; how often a client retries
+    in `security_curve`; how often a client retries
     in `monitor`; the upper bound in
     `proxy_hwm`; `poller`'s case of waiting on nothing; and
     `pair_tcp_cap_net_admin`, which passes without the capability where
@@ -311,10 +313,15 @@ known to fall short of the bar:
   - whether libzmq's draft sockets talk to a ZMTP 1.0 or 2.0 peer: ours
     refuse one, having no RFC 15 socket-type number to announce
   - whether libzmq's proxy stalls both directions when one end is full
-  - the length limit of a ZAP domain
-  - whether `Security::null_authenticated` with an empty domain asks its
-    authenticator, where libzmq would not
   - link-local addresses with a zone (`fe80::1%eth0`)
   - what becomes of a connection that is never retried: `Reconnect::Never`
     closes its pipes, where libzmq's connecter stays, idle, after a first
     attempt fails
+- **ZAP, where zmq-rs is known to differ** and no row above says so:
+  - a NULL socket that enforces its domain and finds no handler reports
+    `HANDSHAKE_FAILED_NO_DETAIL` twice for a client on libzmq, which
+    looks for the handler again when the client's READY arrives; once
+    here
+  - `Identity` and `Socket-Type` in the metadata of a ZAP reply: libzmq
+    takes the first for the peer's routing id and fails the handshake
+    on a second that does not match; here both are metadata and no more

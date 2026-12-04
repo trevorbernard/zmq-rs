@@ -24,8 +24,8 @@ comment names it and why: a copy of another test's body tells nothing.
 ## Not ported
 
 Of 139 tests, 82 are ported and these 57 are left out. Some of the
-ported ones lack cases, for the same reasons: `poller`, `monitor`,
-`security_zap` and `radio_dish`.
+ported ones lack cases, for the same reasons: `poller`, `monitor` and
+`radio_dish`.
 
 **Gaps**, features zmq-rs does not have yet:
 

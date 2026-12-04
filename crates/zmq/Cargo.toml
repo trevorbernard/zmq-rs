@@ -28,6 +28,7 @@ zmtp.workspace = true
 bytes.workspace = true
 proptest.workspace = true
 zmq-test-ports.workspace = true
+zmq-test-zap.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # setrlimit, to run a listener out of file descriptors in a test.

@@ -112,7 +112,7 @@
 //! [`Reconnect`], [`Security`], the ZAP types
 //! [`ZapRequest`], [`ZapCredentials`] and [`ZapReply`], [`ShutdownTimedOut`]
 //! and a proxy's statistics. Match them with a wildcard arm, which for an
-//! authenticator should deny.
+//! ZAP handler should deny.
 //!
 //! The crates this one is built on, `zmq-core`, `zmq-pipe` and `zmtp`, are
 //! internals with no stability promise. A type of theirs re-exported here
@@ -159,9 +159,9 @@ pub use socket::{
 pub use socket::{HearsDisconnects, HearsHiccups, SendsHello};
 #[doc(inline)]
 pub use zmq_core::{
-    Authenticator, Event, EventKind, HandshakeFailure, Heartbeat, Linger, MessageProperties,
-    MonitorStopped, ProtocolError, ProtocolErrorKind, Reconnect, ReplyError, Security, SendError,
-    ShutdownTimedOut, TcpKeepalive, Verbosity, XPubEvent, ZapResponder,
+    Event, EventKind, HandshakeFailure, Heartbeat, Linger, MessageProperties, MonitorStopped,
+    ProtocolError, ProtocolErrorKind, Reconnect, ReplyError, Security, SendError, ShutdownTimedOut,
+    TcpKeepalive, Verbosity, XPubEvent,
 };
 #[cfg(feature = "draft")]
 #[doc(inline)]
@@ -172,9 +172,10 @@ pub use zmq_pipe::Hwm;
 pub use zmtp::z85::Z85Error;
 #[doc(inline)]
 pub use zmtp::{
-    Credential, EmptyMessage, Frame, Identity, InvalidIdentity, InvalidName, KeyError, Keypair,
-    Message, MessageMetadata, Metadata, PlainCredentials, PropertyName, PublicKey, SecretKey,
-    TooLong, Ttl, TtlTooLong, ZapCredentials, ZapReply, ZapRequest,
+    Credential, EmptyMessage, Frame, Identity, InvalidIdentity, InvalidName, InvalidZapReply,
+    InvalidZapRequest, KeyError, Keypair, Message, MessageMetadata, Metadata, PlainCredentials,
+    PropertyName, PublicKey, SecretKey, TooLong, Ttl, TtlTooLong, ZapCredentials, ZapDomain,
+    ZapReply, ZapRequest,
 };
 #[cfg(feature = "draft")]
 #[doc(inline)]
