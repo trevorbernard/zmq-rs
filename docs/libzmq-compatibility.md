@@ -66,7 +66,7 @@ Divergences that stand.
 | Aborts on a peer's group name over 255 octets | Disconnects the peer |
 | Aborts if `ZMQ_TOS` or `ZMQ_BUSY_POLL` cannot be set | Ignores the failure |
 | Aborts on a PLAIN server with `ZMQ_ZAP_ENFORCE_DOMAIN` and no ZAP domain, at its first client | Asks the ZAP handler, as without enforcing (`tests/interop/tests/zap_handler.rs`) |
-| Aborts on a socket bound at `inproc://zeromq.zap.01` that is not a REP, a ROUTER or a SERVER | No ZAP handler is bound |
+| Aborts on a socket bound at `inproc://zeromq.zap.01` that is not a REP, a ROUTER or a SERVER | The client gets no answer and waits out the handshake timeout: it is not let in for want of a handler |
 | A PING shorter than its TTL is read out of bounds | Refused |
 | A heartbeat TTL of 65.6 s or more overflows | Held without overflow |
 | CURVE's vouch is checked against the client's short-term key only | Also against the server's long-term key |

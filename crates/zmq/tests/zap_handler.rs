@@ -512,9 +512,11 @@ fn a_client_that_leaves_an_unanswered_handshake_is_given_up_at_once() {
     }
 }
 
-/// libzmq aborts on a socket of another type bound there.
+/// libzmq aborts on a socket of another type bound there. Taken for no
+/// handler, it would let every client in, as a CURVE server without one
+/// does.
 #[test]
-fn a_socket_of_another_type_bound_there_is_no_handler() {
+fn a_socket_of_another_type_bound_there_lets_no_client_in() {
     let context = Context::new().unwrap();
     let mut not_a_handler = context.socket::<Pull>().unwrap();
     not_a_handler.bind(ENDPOINT).unwrap();
@@ -526,7 +528,7 @@ fn a_socket_of_another_type_bound_there_is_no_handler() {
         client,
     );
 
-    assert!(delivered(&mut pull));
+    assert!(kept_out(&mut pull));
     assert_eq!(not_a_handler.try_recv().unwrap(), None);
 }
 

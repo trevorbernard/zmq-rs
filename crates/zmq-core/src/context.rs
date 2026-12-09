@@ -762,10 +762,12 @@ impl ZapHandler {
     /// limit either way, and without the hello and disconnect messages of
     /// an `inproc` connection. `None` if no handler is bound.
     ///
-    /// A SERVER bound there is asked, as libzmq asks one, and never
-    /// answers: it drops a message of several frames, as a ZAP request
-    /// is, so the request is dropped here. libzmq aborts on a socket of
-    /// any other type bound there; it is no handler here.
+    /// Only a REP or a ROUTER answers. A SERVER bound there is asked, as
+    /// libzmq asks one, and never answers: it drops a message of several
+    /// frames, as a ZAP request is, so the request is dropped here. So is
+    /// one for a socket of any other type, on which libzmq aborts: taken
+    /// for no handler, it would let in every client of a server that
+    /// accepts without one.
     pub(crate) fn connect(&self) -> Option<Connection> {
         let registry = self.0.upgrade()?;
         // A panic in an `inproc` bind or connect can leave the registry
@@ -775,13 +777,7 @@ impl ZapHandler {
         let binding = registry
             .bound
             .get_mut(ZAP_ENDPOINT)
-            .filter(|binding| !binding.connections.is_closed())
-            .filter(|binding| {
-                matches!(
-                    binding.end.socket_type,
-                    SocketType::Rep | SocketType::Router | SocketType::Server
-                )
-            })?;
+            .filter(|binding| !binding.connections.is_closed())?;
         let (tx, server_rx) = message_pipe(Hwm::Unlimited, false);
         let (server_tx, rx) = message_pipe(Hwm::Unlimited, false);
         let client = Connection {
@@ -807,7 +803,10 @@ impl ZapHandler {
             disconnect_message: Frame::new(),
         }));
         client.peer.set(introduce(&binding.end));
-        if binding.end.socket_type == SocketType::Server {
+        if !matches!(
+            binding.end.socket_type,
+            SocketType::Rep | SocketType::Router
+        ) {
             return Some(client);
         }
         binding.connections.try_send(server).ok()?;
