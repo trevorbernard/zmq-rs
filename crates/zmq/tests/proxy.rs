@@ -556,3 +556,92 @@ fn a_slow_backend_holds_up_only_its_own_direction() {
         running.join().unwrap();
     });
 }
+
+#[test]
+fn a_proxy_of_one_rep_answers_each_requester_with_its_own_request() {
+    let context = Context::new().unwrap();
+    let mut rep = context.socket::<Rep>().unwrap();
+    rep.bind("inproc://echo").unwrap();
+    let mut proxy = Proxy::single(&mut rep);
+    let control = proxy.control();
+    thread::scope(|scope| {
+        let running = scope.spawn(|| proxy.run());
+        let _stop = StopOnDrop(control.clone());
+        // Several at once: a reply that went to the wrong requester, or a
+        // request taken before the one before it was answered, would show.
+        let asking: Vec<_> = (0..4)
+            .map(|n| {
+                let mut req = context.socket::<Req>().unwrap();
+                req.connect("inproc://echo").unwrap();
+                thread::spawn(move || {
+                    for round in 0..25 {
+                        let request = format!("{n}-{round}");
+                        let reply = req.request(request.clone()).unwrap();
+                        assert_eq!(reply, Message::from(request));
+                    }
+                })
+            })
+            .collect();
+        for asker in asking {
+            within(FIVE, move || asker.join().unwrap());
+        }
+        control.terminate();
+        let statistics = running.join().unwrap();
+        assert_eq!(statistics.frontend.received.messages, 100);
+        assert_eq!(statistics.backend.sent.messages, 100);
+        assert_eq!(statistics.frontend.sent.messages, 0, "one way only");
+        assert_eq!(statistics.backend.received.messages, 0, "one way only");
+    });
+}
+
+#[test]
+fn a_proxy_of_one_router_returns_each_message_to_its_sender() {
+    let context = Context::new().unwrap();
+    let mut router = context.socket::<Router>().unwrap();
+    router.bind("inproc://reflect").unwrap();
+    let mut proxy = Proxy::single(&mut router);
+    let control = proxy.control();
+    thread::scope(|scope| {
+        scope.spawn(|| proxy.run());
+        let _stop = StopOnDrop(control);
+        let mut first = context.socket::<Dealer>().unwrap();
+        first.connect("inproc://reflect").unwrap();
+        let mut second = context.socket::<Dealer>().unwrap();
+        second.connect("inproc://reflect").unwrap();
+        first.send("from the first").unwrap();
+        second.send("from the second").unwrap();
+        assert_eq!(
+            within(FIVE, move || first.recv().unwrap()),
+            Message::from("from the first")
+        );
+        assert_eq!(
+            within(FIVE, move || second.recv().unwrap()),
+            Message::from("from the second")
+        );
+    });
+}
+
+#[test]
+fn a_proxy_of_one_socket_is_captured_too() {
+    let context = Context::new().unwrap();
+    let mut rep = context.socket::<Rep>().unwrap();
+    rep.bind("inproc://echo-captured").unwrap();
+    let mut capture = context.socket::<Push>().unwrap();
+    capture.bind("inproc://echo-capture").unwrap();
+    let mut captured = context.socket::<Pull>().unwrap();
+    captured.connect("inproc://echo-capture").unwrap();
+    let mut proxy = Proxy::single(&mut rep).capture(&mut capture);
+    let control = proxy.control();
+    thread::scope(|scope| {
+        scope.spawn(|| proxy.run());
+        let _stop = StopOnDrop(control);
+        let mut req = context.socket::<Req>().unwrap();
+        req.connect("inproc://echo-captured").unwrap();
+        let reply = within(FIVE, move || req.request("seen").unwrap());
+        assert_eq!(reply, Message::from("seen"));
+        assert_eq!(
+            within(FIVE, move || captured.recv().unwrap()),
+            Message::from("seen")
+        );
+    });
+}

@@ -141,6 +141,7 @@ unsafe extern "C" {
     fn zmq_msg_gets(msg: *const RawMsg, property: *const c_char) -> *const c_char;
     fn zmq_msg_get(msg: *const RawMsg, property: c_int) -> c_int;
     fn zmq_poll(items: *mut RawPollItem, count: c_int, timeout: std::ffi::c_long) -> c_int;
+    fn zmq_proxy(frontend: *mut c_void, backend: *mut c_void, capture: *mut c_void) -> c_int;
     fn send(fd: c_int, octets: *const c_void, len: usize, flags: c_int) -> isize;
     fn zmq_errno() -> c_int;
     fn zmq_has(capability: *const c_char) -> c_int;
@@ -1365,4 +1366,20 @@ pub fn send_urgent(stream: &std::net::TcpStream, octet: u8) {
         )
     };
     assert_eq!(sent, 1, "send: {}", io::Error::last_os_error());
+}
+
+/// Runs `zmq_proxy` from `frontend` to `backend`, or with `frontend` as
+/// both ends, until their context is shut down.
+pub fn proxy(frontend: &Socket, backend: Option<&Socket>) {
+    let backend = backend.unwrap_or(frontend);
+    // SAFETY: both sockets are open and used by this thread alone for the
+    // call; no capture socket is given.
+    let ended = unsafe {
+        zmq_proxy(
+            frontend.raw.as_ptr(),
+            backend.raw.as_ptr(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(ended, -1, "zmq_proxy returns only on an error");
 }

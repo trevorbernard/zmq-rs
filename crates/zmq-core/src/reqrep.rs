@@ -70,6 +70,8 @@ pub struct PeerGone;
 #[derive(Debug, Default)]
 pub struct Replier {
     queue: FairQueue,
+    /// Whose request a proxy took and has yet to answer.
+    asker: Option<(PeerKey, Envelope)>,
 }
 
 /// The frames a request arrived with, up to and including the empty
@@ -203,6 +205,29 @@ impl Replier {
                     body,
                 });
             }
+        }
+    }
+
+    /// Keeps whose request a proxy took, to answer with
+    /// [`give`](Self::give). Until it has, the proxy takes no other:
+    /// libzmq's REP is not readable while it owes a reply.
+    pub fn owe(&mut self, peer: PeerKey, envelope: Envelope) {
+        self.asker = Some((peer, envelope));
+    }
+
+    /// Whether a request a proxy took is unanswered: libzmq's REP is
+    /// writable only then.
+    #[must_use]
+    pub fn owes_reply(&self) -> bool {
+        self.asker.is_some()
+    }
+
+    /// Answers the request a proxy took, as
+    /// [`reply`](Self::reply) answers. With none unanswered `reply` is
+    /// dropped.
+    pub fn give(&mut self, peers: &mut PeerList, reply: Message) {
+        if let Some((peer, envelope)) = self.asker.take() {
+            let _ = Self::reply(peers, peer, envelope, reply);
         }
     }
 

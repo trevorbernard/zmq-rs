@@ -372,9 +372,13 @@ an XSUB sends upstream as subscriptions. That raw form makes the classic
 shapes work: ROUTER/DEALER is a shared queue, XSUB/XPUB a forwarder, and
 PULL/PUSH a streamer.
 
-- Which sockets can be ends (`ProxyEnd`: not REQ or REP, whose lockstep
-  does not fit) and which can capture (`Capture`: PUB, DEALER, PUSH and
-  PAIR, as libzmq requires) are traits, so a wrong choice does not compile.
+- Which sockets can be ends (`ProxyEnd`: not REQ or REP, as libzmq's
+  proxy never returns a reply to a REP that is one end of two) and which
+  can capture (`Capture`: PUB, DEALER, PUSH and PAIR, as libzmq requires)
+  are traits, so a wrong choice does not compile.
+- `Proxy::single` has one socket as both ends, as `zmq_proxy` given a
+  socket twice: what it receives it is sent back, in one direction only.
+  `ProxyAlone` is every `ProxyEnd` and REP, which so echoes each request.
 - Each direction holds at most one message in flight. While the receiving
   side has no room, that direction stops reading and the other carries on;
   nothing is lost. libzmq blocks in `send`, holding up both directions.

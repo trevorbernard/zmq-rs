@@ -13,39 +13,59 @@ use zmtp::{Frame, Message, Subscription};
 
 use crate::socket::sealed;
 use crate::{
-    Dealer, Pair, Pub, Pull, Push, Router, RoutingId, Socket, Sub, XPub, XPubEvent, XSub, wait,
+    Dealer, Pair, Pub, Pull, Push, Rep, Router, RoutingId, Socket, Sub, XPub, XPubEvent, XSub, wait,
 };
 
 /// Messages a proxy moves in one direction before checking its control and
 /// the other direction, so neither starves.
 const BATCH: usize = 256;
 
+mod end {
+    use super::{Message, Poll, TaskContext, sealed};
+
+    /// What a proxy does with a socket, in libzmq's raw form.
+    pub trait End: sealed::Terminates + Send {
+        /// The next message this socket received, or `Pending`. Always
+        /// `Pending` for sockets that cannot receive.
+        fn poll_take(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message>;
+
+        /// Sends the message in `slot`, taking it once sent (or dropped,
+        /// by patterns that drop). `Pending`, with `slot` kept, while
+        /// there is no room. Sockets that cannot send drop it.
+        fn poll_give(&mut self, slot: &mut Option<Message>, cx: &mut TaskContext<'_>) -> Poll<()>;
+
+        /// As [`poll_give`](Self::poll_give), except that a PUB or XPUB
+        /// waits until every subscriber that wants the message has room,
+        /// as libzmq's `ZMQ_XPUB_NODROP`, rather than dropping it for
+        /// those that have none.
+        fn poll_give_all(
+            &mut self,
+            slot: &mut Option<Message>,
+            cx: &mut TaskContext<'_>,
+        ) -> Poll<()> {
+            self.poll_give(slot, cx)
+        }
+    }
+}
+
+use end::End;
+
 /// A socket a [`Proxy`] can forward from and to, in libzmq's raw form: a
 /// ROUTER's messages carry the peer's routing id as their first frame (and
 /// it sends to the peer the first frame names), and an XPUB's subscription
 /// events are `0x01`/`0x00`-prefixed messages, which an XSUB sends upstream
-/// as subscriptions. REQ and REP cannot be proxied: their lockstep does not
-/// fit a pass-through.
-pub trait ProxyEnd: sealed::Sealed + sealed::Terminates + Send {
-    /// The next message this socket received, or `Pending`. Always
-    /// `Pending` for sockets that cannot receive.
-    #[doc(hidden)]
-    fn poll_take(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message>;
+/// as subscriptions. REQ and REP cannot be an end of two: libzmq's proxy
+/// takes a REP, forwards its request and never returns the reply. A REP
+/// can be [both ends](Proxy::single).
+pub trait ProxyEnd: sealed::Sealed + End {}
 
-    /// Sends the message in `slot`, taking it once sent (or dropped, by
-    /// patterns that drop). `Pending`, with `slot` kept, while there is no
-    /// room. Sockets that cannot send drop it.
-    #[doc(hidden)]
-    fn poll_give(&mut self, slot: &mut Option<Message>, cx: &mut TaskContext<'_>) -> Poll<()>;
+/// A socket a [`Proxy`] can have as [both its ends](Proxy::single): any
+/// [`ProxyEnd`], and a REP, which gives each request without its envelope
+/// and takes one reply to it before it gives the next.
+pub trait ProxyAlone: sealed::Sealed + End {}
 
-    /// As [`poll_give`](Self::poll_give), except that a PUB or XPUB waits
-    /// until every subscriber that wants the message has room, as libzmq's
-    /// `ZMQ_XPUB_NODROP`, rather than dropping it for those that have none.
-    #[doc(hidden)]
-    fn poll_give_all(&mut self, slot: &mut Option<Message>, cx: &mut TaskContext<'_>) -> Poll<()> {
-        self.poll_give(slot, cx)
-    }
-}
+impl<T: ProxyEnd> ProxyAlone for T {}
+impl ProxyAlone for Socket<Rep> {}
 
 /// A socket a [`Proxy`] can copy every message to: PUB, DEALER, PUSH or
 /// PAIR, as libzmq allows.
@@ -77,8 +97,9 @@ pub trait Capture: sealed::Sealed + Send {
 /// no room, the proxy stops reading from the other for that direction
 /// only, so nothing is lost and the opposite direction keeps flowing.
 pub struct Proxy<'a> {
-    frontend: &'a mut dyn ProxyEnd,
-    backend: &'a mut dyn ProxyEnd,
+    frontend: &'a mut dyn End,
+    /// `None` for a proxy whose frontend is both ends.
+    backend: Option<&'a mut dyn End>,
     capture: Option<&'a mut dyn Capture>,
     control: ProxyControl,
     no_drop: bool,
@@ -169,6 +190,19 @@ impl<'a> Proxy<'a> {
     /// A proxy between `frontend` and `backend`, which should already be
     /// bound or connected.
     pub fn new(frontend: &'a mut impl ProxyEnd, backend: &'a mut impl ProxyEnd) -> Self {
+        Self::between(frontend, Some(backend))
+    }
+
+    /// A proxy with `socket` as both ends, as libzmq's `zmq_proxy` given one
+    /// socket twice: what the socket receives it is sent back. A REP so
+    /// answers each request with the request, and a ROUTER returns each
+    /// message to its sender. Counted as received by the frontend and
+    /// sent by the backend, as libzmq counts it.
+    pub fn single(socket: &'a mut impl ProxyAlone) -> Self {
+        Self::between(socket, None)
+    }
+
+    fn between(frontend: &'a mut dyn End, backend: Option<&'a mut dyn End>) -> Self {
         Self {
             frontend,
             backend,
@@ -226,13 +260,20 @@ impl<'a> Proxy<'a> {
             Mode::Paused => return Poll::Pending,
             Mode::Running => {}
         }
-        if self.frontend.poll_terminated(cx) || self.backend.poll_terminated(cx) {
+        let backend_terminated = self
+            .backend
+            .as_deref()
+            .is_some_and(|backend| backend.poll_terminated(cx));
+        if self.frontend.poll_terminated(cx) || backend_terminated {
             return Poll::Ready(self.control.statistics());
         }
         let shared = &*self.control.shared;
+        let to_backend = match &mut self.backend {
+            Some(backend) => Path::Between(&mut *self.frontend, &mut **backend),
+            None => Path::Back(&mut *self.frontend),
+        };
         let busy_backwards = pump(
-            &mut *self.frontend,
-            &mut *self.backend,
+            to_backend,
             &mut self.to_backend,
             &mut self.capture,
             shared,
@@ -242,18 +283,21 @@ impl<'a> Proxy<'a> {
             },
             cx,
         );
-        let busy_forwards = pump(
-            &mut *self.backend,
-            &mut *self.frontend,
-            &mut self.to_frontend,
-            &mut self.capture,
-            shared,
-            Route {
-                direction: Direction::ToFrontend,
-                no_drop: self.no_drop,
-            },
-            cx,
-        );
+        // With one socket there is no other way: libzmq forwards from its
+        // frontend only.
+        let busy_forwards = self.backend.as_deref_mut().is_some_and(|backend| {
+            pump(
+                Path::Between(backend, &mut *self.frontend),
+                &mut self.to_frontend,
+                &mut self.capture,
+                shared,
+                Route {
+                    direction: Direction::ToFrontend,
+                    no_drop: self.no_drop,
+                },
+                cx,
+            )
+        });
         if busy_backwards || busy_forwards {
             // A full batch: there may be more. Yield, so control commands
             // and other tasks get a turn, and come straight back.
@@ -263,12 +307,32 @@ impl<'a> Proxy<'a> {
     }
 }
 
-/// Moves up to a batch of messages from `from` to `to`. Returns whether it
+/// Where a [`pump`] takes messages and where it gives them.
+enum Path<'a> {
+    Between(&'a mut dyn End, &'a mut dyn End),
+    /// Back to the socket they came from.
+    Back(&'a mut dyn End),
+}
+
+impl Path<'_> {
+    fn from(&mut self) -> &mut dyn End {
+        match self {
+            Self::Between(from, _) | Self::Back(from) => &mut **from,
+        }
+    }
+
+    fn to(&mut self) -> &mut dyn End {
+        match self {
+            Self::Between(_, to) | Self::Back(to) => &mut **to,
+        }
+    }
+}
+
+/// Moves up to a batch of messages along `path`. Returns whether it
 /// stopped only because the batch was full. Every socket polled has `cx`
 /// registered, so the proxy is woken when either can make progress.
 fn pump(
-    from: &mut dyn ProxyEnd,
-    to: &mut dyn ProxyEnd,
+    mut path: Path<'_>,
     in_flight: &mut Option<Message>,
     capture: &mut Option<&mut dyn Capture>,
     shared: &Shared,
@@ -280,7 +344,7 @@ fn pump(
         let message = match in_flight {
             Some(message) => message,
             None => {
-                let Poll::Ready(message) = from.poll_take(cx) else {
+                let Poll::Ready(message) = path.from().poll_take(cx) else {
                     return false;
                 };
                 shared.count(direction, Counted::Received, &message);
@@ -291,6 +355,7 @@ fn pump(
             }
         };
         let (parts, bytes) = size(message);
+        let to = path.to();
         let given = if no_drop {
             to.poll_give_all(in_flight, cx)
         } else {
@@ -421,7 +486,9 @@ fn drop_it(slot: &mut Option<Message>) -> Poll<()> {
     Poll::Ready(())
 }
 
-impl ProxyEnd for Socket<Router> {
+impl ProxyEnd for Socket<Router> {}
+
+impl End for Socket<Router> {
     fn poll_take(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message> {
         self.poll_recv(cx).map(|(id, body)| {
             let mut frames = vec![Frame::from(id)];
@@ -440,7 +507,30 @@ impl ProxyEnd for Socket<Router> {
     }
 }
 
-impl ProxyEnd for Socket<Dealer> {
+impl End for Socket<Rep> {
+    fn poll_take(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message> {
+        self.poll_take_request(cx)
+    }
+
+    fn poll_give(&mut self, slot: &mut Option<Message>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        // A REP sends only a reply. With no request to answer the message
+        // waits, as libzmq's proxy waits for its REP to be writable.
+        if !self.owes_reply() {
+            return Poll::Pending;
+        }
+        if let Some(reply) = slot.take() {
+            self.give_reply(reply);
+        }
+        // The next request can be taken now, by a direction that may have
+        // been polled already and found the REP owing this reply.
+        cx.waker().wake_by_ref();
+        Poll::Ready(())
+    }
+}
+
+impl ProxyEnd for Socket<Dealer> {}
+
+impl End for Socket<Dealer> {
     fn poll_take(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message> {
         self.poll_recv(cx)
     }
@@ -450,7 +540,9 @@ impl ProxyEnd for Socket<Dealer> {
     }
 }
 
-impl ProxyEnd for Socket<Pair> {
+impl ProxyEnd for Socket<Pair> {}
+
+impl End for Socket<Pair> {
     fn poll_take(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message> {
         self.poll_recv(cx)
     }
@@ -460,7 +552,9 @@ impl ProxyEnd for Socket<Pair> {
     }
 }
 
-impl ProxyEnd for Socket<Pull> {
+impl ProxyEnd for Socket<Pull> {}
+
+impl End for Socket<Pull> {
     fn poll_take(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message> {
         self.poll_recv(cx)
     }
@@ -470,7 +564,9 @@ impl ProxyEnd for Socket<Pull> {
     }
 }
 
-impl ProxyEnd for Socket<Push> {
+impl ProxyEnd for Socket<Push> {}
+
+impl End for Socket<Push> {
     fn poll_take(&mut self, _: &mut TaskContext<'_>) -> Poll<Message> {
         Poll::Pending
     }
@@ -480,7 +576,9 @@ impl ProxyEnd for Socket<Push> {
     }
 }
 
-impl ProxyEnd for Socket<Pub> {
+impl ProxyEnd for Socket<Pub> {}
+
+impl End for Socket<Pub> {
     fn poll_take(&mut self, _: &mut TaskContext<'_>) -> Poll<Message> {
         Poll::Pending
     }
@@ -497,7 +595,9 @@ impl ProxyEnd for Socket<Pub> {
     }
 }
 
-impl ProxyEnd for Socket<Sub> {
+impl ProxyEnd for Socket<Sub> {}
+
+impl End for Socket<Sub> {
     fn poll_take(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message> {
         self.poll_recv(cx)
     }
@@ -507,7 +607,9 @@ impl ProxyEnd for Socket<Sub> {
     }
 }
 
-impl ProxyEnd for Socket<XPub> {
+impl ProxyEnd for Socket<XPub> {}
+
+impl End for Socket<XPub> {
     fn poll_take(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message> {
         self.poll_recv(cx).map(raw_event)
     }
@@ -524,7 +626,9 @@ impl ProxyEnd for Socket<XPub> {
     }
 }
 
-impl ProxyEnd for Socket<XSub> {
+impl ProxyEnd for Socket<XSub> {}
+
+impl End for Socket<XSub> {
     fn poll_take(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message> {
         self.poll_recv(cx)
     }

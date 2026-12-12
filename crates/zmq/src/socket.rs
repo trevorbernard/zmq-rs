@@ -2341,6 +2341,35 @@ impl Socket<Rep> {
         Ok(self.lend(received))
     }
 
+    /// The body of the next request, for a [`Proxy`](crate::Proxy), which
+    /// answers it with [`give_reply`](Self::give_reply) before it takes
+    /// another.
+    pub(crate) fn poll_take_request(&mut self, cx: &mut TaskContext<'_>) -> Poll<Message> {
+        if self.routing.owes_reply() {
+            return Poll::Pending;
+        }
+        let Poll::Ready(Received {
+            peer,
+            envelope,
+            body,
+        }) = self.poll_recv(cx)
+        else {
+            return Poll::Pending;
+        };
+        self.routing.owe(peer, envelope);
+        Poll::Ready(body)
+    }
+
+    pub(crate) fn owes_reply(&self) -> bool {
+        self.routing.owes_reply()
+    }
+
+    /// Answers the request a proxy took. Never blocks: a reply its
+    /// requester has gone from, or has no room for, is dropped.
+    pub(crate) fn give_reply(&mut self, reply: Message) {
+        self.routing.give(self.peers.list_mut(), reply);
+    }
+
     /// Lends the socket to a request, to answer it.
     fn lend(&mut self, received: Received) -> Request<'_> {
         Request {

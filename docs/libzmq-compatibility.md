@@ -97,6 +97,8 @@ Divergences that stand.
 | `ZMQ_XPUB_MANUAL`, `ZMQ_XPUB_MANUAL_LAST_VALUE` | `ManualXPub`, `SubscriptionRequest` |
 | `zmq_ctx_term` blocks until every socket is closed; `zmq_ctx_shutdown` only unblocks | The context ends when its last handle and socket are dropped; `Context::shutdown(timeout)` does both with a deadline |
 | `zmq_proxy_steerable` takes a control socket | `ProxyControl` handle, with the same four commands |
+| `zmq_proxy` takes one socket as both ends | `Proxy::single` |
+| `zmq_proxy` takes a REQ or a REP as one end of two; from a REP it forwards the request and never returns the reply (`tests/interop/tests/proxy.rs`) | Does not compile: a REP can only be both ends |
 | `zmq_socket_monitor` gives an `inproc` endpoint | `Monitor` handle, polled with sockets by `Monitor::readable` and waited on by `Monitor::fd`; its `try_recv` is the look that `ZMQ_EVENTS` is |
 | `zmq_poller_*` registers sockets with a poller, and waiting on none without a timeout fails with `EFAULT` | `zmq::poll` over a `Vec` of items made for each wait; an empty `Vec` panics, and an empty array does not compile |
 | A file descriptor that has failed or hung up has `ZMQ_POLLERR` in its `revents` | Reported ready, so that the next read or write meets the error |
@@ -254,7 +256,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_ppoll` | | Gap |
 | `zmq_poller_*` (d), with `zmq_poller_fd` and `_add_fd` | `zmq::poll`, `poll_timeout` over a `Vec`, file descriptors among its items | Exception (API shape); Gap: `zmq_poller_fd` |
 | `zmq_timers_*` (d) | | Exclusion |
-| `zmq_proxy`, `zmq_device` | `Proxy` | Same; Gap: a REP end, or one socket as both ends |
+| `zmq_proxy`, `zmq_device` | `Proxy::new`, and `Proxy::single` for one socket as both ends | Same; Verified for a REP as both ends (`tests/interop/tests/proxy.rs`, and libzmq's `proxy_single_socket`, ported); Exception (API shape) for a REQ or a REP as one end of two |
 | `zmq_proxy_steerable` | `ProxyControl` | Exception (API shape) |
 | `zmq_socket_monitor`, `zmq_socket_monitor_versioned` (d) | `Socket::monitor`, and `Socket::monitor_of` with a mask | Exception (API shape); see [Monitor events](#monitor-events) |
 | `zmq_socket_monitor_pipes_stats` (d) | | Gap |

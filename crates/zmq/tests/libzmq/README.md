@@ -34,7 +34,6 @@ ported ones lack cases, for the same reasons: `poller`, `monitor`,
 | UDP | `dgram` |
 | `zmq_ppoll` | `zmq_ppoll_fd`, `zmq_ppoll_signals` |
 | `USE_FD`, `SRCFD` | `use_fd`, `srcfd` |
-| A proxy with one socket as both ends, or a REP end | `proxy_single_socket` |
 | A limit on a context's sockets | `many_sockets`, `system` |
 | `SNDBUF`, `RCVBUF`, `PRIORITY` | `setsockopt` |
 | Draft sockets used from several threads | `thread_safe` |

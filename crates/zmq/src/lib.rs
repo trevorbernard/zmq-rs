@@ -71,11 +71,20 @@
 //! zmq::Proxy::new(&mut frontend, &mut backend).capture(&mut capture);
 //! ```
 //!
-//! and REQ's lockstep cannot be proxied:
+//! and a REQ cannot be proxied, nor a REP unless it is
+//! [both ends](Proxy::single), as libzmq's proxy never returns a reply to
+//! a REP that is one end of two:
 //!
 //! ```compile_fail,E0277
 //! let context = zmq::Context::new().unwrap();
 //! let mut frontend = context.socket::<zmq::Req>().unwrap();
+//! let mut backend = context.socket::<zmq::Dealer>().unwrap();
+//! zmq::Proxy::new(&mut frontend, &mut backend);
+//! ```
+//!
+//! ```compile_fail,E0277
+//! let context = zmq::Context::new().unwrap();
+//! let mut frontend = context.socket::<zmq::Rep>().unwrap();
 //! let mut backend = context.socket::<zmq::Dealer>().unwrap();
 //! zmq::Proxy::new(&mut frontend, &mut backend);
 //! ```
@@ -148,7 +157,9 @@ pub use events::{Events, ReportsEvents, SocketFd};
 pub use monitor::Monitor;
 pub use options::{ContextOptions, InvalidRoutingId, RoutingId, SocketOptions, SocksProxy};
 pub use polling::{PollItem, PollItems, poll, poll_timeout};
-pub use proxy::{Capture, Count, Proxy, ProxyControl, ProxyEnd, ProxyStatistics, SideStatistics};
+pub use proxy::{
+    Capture, Count, Proxy, ProxyAlone, ProxyControl, ProxyEnd, ProxyStatistics, SideStatistics,
+};
 #[doc(hidden)]
 pub use socket::Routing;
 pub use socket::{
