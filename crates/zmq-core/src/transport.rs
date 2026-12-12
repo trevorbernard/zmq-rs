@@ -115,6 +115,20 @@ pub struct TcpTuning {
     /// (`ZMQ_BUSY_POLL`, Linux's `SO_BUSY_POLL`). Ignored where that is
     /// not supported or not permitted.
     pub busy_poll: Option<Duration>,
+    /// The kernel's send buffer for the socket, in octets (`ZMQ_SNDBUF`).
+    /// `None` leaves the system's.
+    pub send_buffer: Option<usize>,
+    /// The kernel's receive buffer for the socket, in octets
+    /// (`ZMQ_RCVBUF`). `None` leaves the system's.
+    pub recv_buffer: Option<usize>,
+    /// The priority of what the socket sends (`ZMQ_PRIORITY`, Linux's
+    /// `SO_PRIORITY`). Zero leaves the system's. Ignored where that is
+    /// not supported or not permitted.
+    pub priority: u32,
+    /// How long sent data may go unacknowledged before the connection is
+    /// given up (`ZMQ_TCP_MAXRT`, Linux's `TCP_USER_TIMEOUT`). `None` or
+    /// zero leaves the system's. Ignored where that is not supported.
+    pub max_retransmit: Option<Duration>,
     /// Whether a host name is resolved to an IPv6 address (`ZMQ_IPV6`),
     /// as [`resolve_tcp`] does for each attempt to connect to one.
     pub ipv6: bool,
@@ -137,10 +151,22 @@ impl TcpTuning {
         let _ = socket.set_tclass_v6(tos);
     }
 
+    /// Sets the priority, if one is asked for. libzmq aborts where the
+    /// system refuses it; the system's is kept.
+    fn set_priority(&self, socket: &socket2::Socket) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if self.priority != 0 {
+            let _ = socket.set_priority(self.priority);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = socket;
+    }
+
     /// Applies everything to a socket yet to connect or listen. Only
     /// binding to the device can fail, as in libzmq.
     fn apply(&self, socket: &socket2::Socket) -> io::Result<()> {
         self.set_type_of_service(socket);
+        self.set_priority(socket);
         if let Some(device) = &self.bind_to_device {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             socket.bind_device(Some(device.as_bytes()))?;
@@ -149,6 +175,12 @@ impl TcpTuning {
                 let _ = device;
                 return Err(io::ErrorKind::Unsupported.into());
             }
+        }
+        if let Some(octets) = self.send_buffer {
+            let _ = socket.set_send_buffer_size(octets);
+        }
+        if let Some(octets) = self.recv_buffer {
+            let _ = socket.set_recv_buffer_size(octets);
         }
         #[cfg(target_os = "linux")]
         if let Some(busy_poll) = self.busy_poll {
@@ -454,7 +486,7 @@ impl Stream {
     /// Sets a TCP stream's options, connecting or accepted, as libzmq's
     /// `tune_tcp_socket` and `tune_tcp_keepalives`: Nagle off, as batching
     /// happens in the encoder, and keepalive probes if asked for. An
-    /// accepted stream is given the type of service here, as libzmq's
+    /// accepted stream is given the type of service and the priority here, as libzmq's
     /// listener gives it. Failures leave the system's defaults.
     pub(crate) fn tune(&self, keepalive: Option<&TcpKeepalive>, tuning: &TcpTuning) {
         let Self::Tcp(stream) = self else {
@@ -462,6 +494,7 @@ impl Stream {
         };
         let _ = stream.set_nodelay(true);
         tuning.set_type_of_service(&socket2::SockRef::from(stream));
+        tuning.set_priority(&socket2::SockRef::from(stream));
         let Some(keepalive) = keepalive else {
             return;
         };
@@ -486,6 +519,20 @@ impl Stream {
             }
         }
         let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&params);
+    }
+
+    /// Sets what libzmq sets only once a TCP stream is connected, or
+    /// accepted: how long sent data may go unacknowledged. Set sooner,
+    /// it would limit the connect too, which `ZMQ_CONNECT_TIMEOUT` does.
+    pub(crate) fn tune_connected(&self, tuning: &TcpTuning) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Self::Tcp(stream) = self
+            && let Some(limit) = tuning.max_retransmit.filter(|limit| !limit.is_zero())
+        {
+            let _ = socket2::SockRef::from(stream).set_tcp_user_timeout(Some(limit));
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = tuning;
     }
 
     /// The peer's address as ZAP reports it: its IP for TCP, and empty for
@@ -1080,6 +1127,124 @@ mod tests {
         let listener = listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100).unwrap();
         let set = socket2::SockRef::from(&listener).busy_poll().unwrap();
         assert!(set == 50 || set == 0, "{set}");
+    }
+
+    #[test]
+    fn a_socket_s_buffers_are_those_asked_for() {
+        // The system rounds, and Linux doubles, what it is given: a
+        // larger request is told from a smaller one.
+        let sizes = |octets| {
+            let tuning = TcpTuning {
+                send_buffer: Some(octets),
+                recv_buffer: Some(octets * 2),
+                ..TcpTuning::default()
+            };
+            let listener =
+                listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100).unwrap();
+            let address = Address::Tcp(listener.local_addr().unwrap());
+            let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap() else {
+                unreachable!("made as TCP");
+            };
+            let (listener, tcp) = (
+                socket2::SockRef::from(&listener),
+                socket2::SockRef::from(&tcp),
+            );
+            [
+                listener.send_buffer_size().unwrap(),
+                listener.recv_buffer_size().unwrap(),
+                tcp.send_buffer_size().unwrap(),
+                tcp.recv_buffer_size().unwrap(),
+            ]
+        };
+        let (small, large) = (sizes(16 * 1024), sizes(64 * 1024));
+        for (small, large) in small.into_iter().zip(large) {
+            assert!(small >= 16 * 1024, "{small}");
+            assert!(large >= small * 4, "{large} after {small}");
+        }
+        // The receive buffer is its own, twice the send buffer here.
+        assert_eq!(large[1], large[0] * 2);
+        assert_eq!(large[3], large[2] * 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_socket_has_the_priority_asked_for() {
+        // Up to 6 takes no privilege.
+        let tuning = TcpTuning {
+            priority: 6,
+            ..TcpTuning::default()
+        };
+        let listener = listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100).unwrap();
+        assert_eq!(socket2::SockRef::from(&listener).priority().unwrap(), 6);
+        let address = Address::Tcp(listener.local_addr().unwrap());
+        let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap() else {
+            unreachable!("made as TCP");
+        };
+        assert_eq!(socket2::SockRef::from(&tcp).priority().unwrap(), 6);
+
+        // An accepted stream is given it when tuned, as libzmq's listener
+        // gives it, whatever its listener had.
+        let plain = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = std::net::TcpStream::connect(plain.local_addr().unwrap()).unwrap();
+        let accepted = Stream::Tcp(TcpStream::from(plain.accept().unwrap().0));
+        let Stream::Tcp(tcp) = &accepted else {
+            unreachable!("made as TCP");
+        };
+        assert_eq!(socket2::SockRef::from(tcp).priority().unwrap(), 0);
+        accepted.tune(None, &tuning);
+        assert_eq!(socket2::SockRef::from(tcp).priority().unwrap(), 6);
+    }
+
+    /// libzmq aborts there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_priority_the_system_refuses_is_harmless() {
+        let tuning = TcpTuning {
+            priority: 7,
+            ..TcpTuning::default()
+        };
+        let listener = listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100).unwrap();
+        // Taken with CAP_NET_ADMIN, and left alone without.
+        let set = socket2::SockRef::from(&listener).priority().unwrap();
+        assert!(set == 7 || set == 0, "{set}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unacknowledged_data_is_limited_only_once_connected() {
+        let limit = Duration::from_millis(2500);
+        let tuning = TcpTuning {
+            max_retransmit: Some(limit),
+            ..TcpTuning::default()
+        };
+        let listener = listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100).unwrap();
+        let address = Address::Tcp(listener.local_addr().unwrap());
+        let stream = Stream::connect(&address, &tuning).unwrap();
+        let Stream::Tcp(tcp) = &stream else {
+            unreachable!("made as TCP");
+        };
+        let socket = socket2::SockRef::from(tcp);
+        // Set before, it would end the connect as well.
+        stream.tune(None, &tuning);
+        assert_eq!(socket.tcp_user_timeout().unwrap(), None);
+        stream.tune_connected(&tuning);
+        assert_eq!(socket.tcp_user_timeout().unwrap(), Some(limit));
+
+        // Zero and none both leave the system's.
+        for none in [Some(Duration::ZERO), None] {
+            let stream = Stream::connect(&address, &TcpTuning::default()).unwrap();
+            let Stream::Tcp(tcp) = &stream else {
+                unreachable!("made as TCP");
+            };
+            stream.tune_connected(&TcpTuning {
+                max_retransmit: none,
+                ..TcpTuning::default()
+            });
+            assert_eq!(
+                socket2::SockRef::from(tcp).tcp_user_timeout().unwrap(),
+                None
+            );
+        }
     }
 
     #[test]

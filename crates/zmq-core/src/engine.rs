@@ -80,6 +80,8 @@ pub(crate) struct Engine {
 /// When the engine must act or give up, all `None` while not applicable.
 #[derive(Debug, Default)]
 struct Deadlines {
+    /// A TCP connect must complete by then (`ZMQ_CONNECT_TIMEOUT`).
+    connect: Option<Instant>,
     /// The greeting and handshake must finish by then.
     handshake: Option<Instant>,
     /// The next PING is due.
@@ -92,10 +94,16 @@ struct Deadlines {
 
 impl Deadlines {
     fn earliest(&self) -> Option<Instant> {
-        [self.handshake, self.next_ping, self.ping_timeout, self.ttl]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.connect,
+            self.handshake,
+            self.next_ping,
+            self.ping_timeout,
+            self.ttl,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Whether the peer has failed one of its deadlines at `now`.
@@ -322,6 +330,16 @@ impl Engine {
             identity: config.identity.clone(),
             mechanism,
         });
+        // As libzmq, whose SOCKS connecter has no such timer: only a
+        // connect to the endpoint itself is timed.
+        let connect = if socks.is_none() && matches!(stream, Stream::Tcp(_)) {
+            config
+                .connect_timeout
+                .filter(|timeout| !timeout.is_zero())
+                .and_then(|timeout| Instant::now().checked_add(timeout))
+        } else {
+            None
+        };
         let mut out = Output::default();
         let state = match socks {
             Some(socks) => {
@@ -342,7 +360,10 @@ impl Engine {
             outbound_empty: false,
             pong_owed: None,
             write_failed: false,
-            deadlines: Deadlines::default(),
+            deadlines: Deadlines {
+                connect,
+                ..Deadlines::default()
+            },
             curve: None,
             unreported_refusal: false,
         }
@@ -458,6 +479,13 @@ impl Engine {
         cx: &mut Context<'_>,
     ) -> Result<bool, EngineError> {
         if !self.connected && !self.finish_connect()? {
+            if self
+                .deadlines
+                .connect
+                .is_some_and(|at| at <= Instant::now())
+            {
+                return Err(EngineError::Io(io::ErrorKind::TimedOut.into()));
+            }
             return Ok(false);
         }
         let now = Instant::now();
@@ -528,6 +556,8 @@ impl Engine {
         match self.stream.finish_connect() {
             Ok(true) => {
                 self.connected = true;
+                self.deadlines.connect = None;
+                self.stream.tune_connected(&self.config.tcp);
                 // As libzmq, the handshake clock starts once connected, and
                 // a zero timeout means none.
                 self.deadlines.handshake = self
@@ -1338,5 +1368,34 @@ mod tests {
         }
         assert_eq!(zap_status(b"200"), None);
         assert_eq!(zap_status(b"Invalid client public key"), None);
+    }
+
+    /// Set before the connect is done, the limit would end the connect
+    /// too, which libzmq leaves to `ZMQ_CONNECT_TIMEOUT`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stream_is_given_its_retransmission_limit_once_connected() {
+        use crate::transport::Address;
+
+        let limit = Duration::from_secs(3);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = ConnectionConfig::new(SocketType::Push);
+        config.tcp.max_retransmit = Some(limit);
+        let address = Address::Tcp(listener.local_addr().unwrap());
+        let stream = Stream::connect(&address, &config.tcp).unwrap();
+        let mut engine = Engine::new(stream, config, None);
+        let set = |engine: &mut Engine| {
+            let Stream::Tcp(tcp) = engine.stream() else {
+                unreachable!("made as TCP");
+            };
+            socket2::SockRef::from(&*tcp).tcp_user_timeout().unwrap()
+        };
+        assert_eq!(set(&mut engine), None);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !engine.finish_connect().unwrap() {
+            assert!(Instant::now() < until, "never connected");
+            std::thread::yield_now();
+        }
+        assert_eq!(set(&mut engine), Some(limit));
     }
 }

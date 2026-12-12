@@ -56,6 +56,14 @@ pub struct SocketOptions {
     pub(crate) backlog: u32,
     pub(crate) type_of_service: u8,
     pub(crate) bind_to_device: Option<String>,
+    /// `None` is the system's.
+    pub(crate) send_buffer: Option<usize>,
+    /// `None` is the system's.
+    pub(crate) recv_buffer: Option<usize>,
+    /// `None` or zero is the system's.
+    pub(crate) tcp_max_retransmit: Option<Duration>,
+    /// `None` or zero is the system's.
+    pub(crate) connect_timeout: Option<Duration>,
     pub(crate) socks_proxy: Option<SocksProxy>,
     /// `None` is the context's.
     pub(crate) ipv6: Option<bool>,
@@ -85,6 +93,10 @@ impl Default for SocketOptions {
             backlog: 100,
             type_of_service: 0,
             bind_to_device: None,
+            send_buffer: None,
+            recv_buffer: None,
+            tcp_max_retransmit: None,
+            connect_timeout: None,
             socks_proxy: None,
             ipv6: None,
             handshake_timeout: Some(Duration::from_secs(30)),
@@ -256,6 +268,51 @@ impl SocketOptions {
     #[must_use]
     pub fn bind_to_device(mut self, device: impl Into<String>) -> Self {
         self.bind_to_device = Some(device.into());
+        self
+    }
+
+    /// The size of the kernel's send buffer for each TCP connection, in
+    /// octets (`ZMQ_SNDBUF`, the system's `SO_SNDBUF`), set before it
+    /// connects or listens. The system's own by default; the system may
+    /// round what it is given.
+    #[must_use]
+    pub fn send_buffer(mut self, octets: usize) -> Self {
+        self.send_buffer = Some(octets);
+        self
+    }
+
+    /// The size of the kernel's receive buffer for each TCP connection,
+    /// in octets (`ZMQ_RCVBUF`, the system's `SO_RCVBUF`), as
+    /// [`send_buffer`](Self::send_buffer) is of its send buffer.
+    #[must_use]
+    pub fn recv_buffer(mut self, octets: usize) -> Self {
+        self.recv_buffer = Some(octets);
+        self
+    }
+
+    /// How long data sent on a TCP connection may go unacknowledged
+    /// before the connection is given up (`ZMQ_TCP_MAXRT`, Linux's
+    /// `TCP_USER_TIMEOUT`), so that a peer that vanished is noticed
+    /// sooner than the system's retransmissions notice it. It is set once
+    /// the connection is made, so it does not limit the connect:
+    /// [`connect_timeout`](Self::connect_timeout) does. Zero, the
+    /// default, leaves the system's. Ignored where the system has no
+    /// such option.
+    #[must_use]
+    pub fn tcp_max_retransmit(mut self, limit: Duration) -> Self {
+        self.tcp_max_retransmit = Some(limit);
+        self
+    }
+
+    /// How long a TCP connect may take before the attempt is given up
+    /// (`ZMQ_CONNECT_TIMEOUT`). It is then retried as
+    /// [`reconnect`](Self::reconnect) says, as one the system gave up.
+    /// Zero, the default, leaves it to the system, which may take
+    /// minutes. A connect through a
+    /// [SOCKS proxy](Self::socks_proxy) is not timed, as in libzmq.
+    #[must_use]
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = Some(timeout);
         self
     }
 

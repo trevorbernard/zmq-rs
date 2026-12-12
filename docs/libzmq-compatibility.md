@@ -64,7 +64,7 @@ Divergences that stand.
 | A bound socket that is never called keeps every peer that connected and left, about 13 KB each over `inproc`, and `zmq_socket` fails once their descriptors run out (libzmq#4286, #1256, #4189) | Forgets a peer that left before the socket took it in, unless it sent something the socket has yet to read |
 | Aborts on a `ZMQ_CONNECT_ROUTING_ID` already in use | `Error::RoutingIdInUse` |
 | Aborts on a peer's group name over 255 octets | Disconnects the peer |
-| Aborts if `ZMQ_TOS` or `ZMQ_BUSY_POLL` cannot be set | Ignores the failure |
+| Aborts if `ZMQ_TOS`, `ZMQ_PRIORITY` or `ZMQ_BUSY_POLL` cannot be set | Ignores the failure |
 | Aborts on a PLAIN server with `ZMQ_ZAP_ENFORCE_DOMAIN` and no ZAP domain, at its first client | Asks the ZAP handler, as without enforcing (`tests/interop/tests/zap_handler.rs`) |
 | Aborts on a socket bound at `inproc://zeromq.zap.01` that is not a REP, a ROUTER or a SERVER | The client gets no answer and waits out the handshake timeout: it is not let in for want of a handler |
 | A PING shorter than its TTL is read out of bounds | Refused |
@@ -154,7 +154,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_AFFINITY` | | Gap |
 | `ZMQ_ROUTING_ID` (`ZMQ_IDENTITY`) | `SocketOptions::identity`, `set_identity` | Same; Verified for a leading zero octet (`tests/interop/tests/router.rs`). An empty one, libzmq's `EINVAL`, is accepted as none |
 | `ZMQ_SUBSCRIBE`, `ZMQ_UNSUBSCRIBE` | `subscribe`, `unsubscribe` | Same |
-| `ZMQ_SNDBUF`, `ZMQ_RCVBUF` | | Gap |
+| `ZMQ_SNDBUF`, `ZMQ_RCVBUF` | `send_buffer`, `recv_buffer`, `set_send_buffer`, `set_recv_buffer` | Same; Verified on Linux for a listener and both ends of a connection (`tests/interop/tests/tcp_options.rs`) |
 | `ZMQ_RCVMORE` | | Exception (API shape) |
 | `ZMQ_FD` | `Socket::fd` and `Monitor::fd`, made when first asked for | Same; Verified (`poll_fd` in `crates/zmq/tests/libzmq/poller.rs`; a REQ's, which its reply makes readable, in `tests/interop/tests/req_poll.rs`); Exception (API shape) |
 | `ZMQ_EVENTS` | `Socket::events` | Same; `ZMQ_POLLIN` follows libzmq's step for step, and a PUB's and a RADIO's events are libzmq's (`tests/interop/tests/socket_fd.rs`), as a REQ's are its relaxed REQ's (`tests/interop/tests/req_poll.rs`) |
@@ -192,8 +192,8 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_INVERT_MATCHING` | `set_invert_matching` | Same; Verified (`tests/interop/tests/options.rs`) |
 | `ZMQ_HEARTBEAT_IVL`, `ZMQ_HEARTBEAT_TIMEOUT` | `Heartbeat` | Same; Verified for 0 (`tests/interop/tests/heartbeat.rs`), and for which older peers are sent a PING: a ZMTP 3.0 one, whose application is handed it as a message, and no ZMTP 1.0 or 2.0 one (`tests/interop/tests/legacy_peers.rs`) |
 | `ZMQ_HEARTBEAT_TTL` | `Heartbeat::ttl`, a `Ttl` | Same; Verified (`tests/interop/tests/heartbeat.rs`) |
-| `ZMQ_CONNECT_TIMEOUT` | | Gap |
-| `ZMQ_TCP_MAXRT` | | Gap |
+| `ZMQ_CONNECT_TIMEOUT` | `connect_timeout`, `set_connect_timeout` | Same; Verified, and that a connect to a SOCKS proxy is not timed (`tests/interop/tests/tcp_options.rs`) |
+| `ZMQ_TCP_MAXRT` | `tcp_max_retransmit`, `set_tcp_max_retransmit`: Linux's `TCP_USER_TIMEOUT`, set once connected | Same |
 | `ZMQ_THREAD_SAFE` | | N/A |
 | `ZMQ_USE_FD` | | Gap |
 | `ZMQ_BINDTODEVICE` | `bind_to_device` | Same |
@@ -203,7 +203,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_ONLY_FIRST_SUBSCRIBE` (d) | `set_only_first_subscribe` on PUB, XPUB, XSUB | Same; Verified, with it and without (`tests/interop/tests/xpubsub.rs`) |
 | `ZMQ_RECONNECT_STOP` (d) | `set_reconnect_stop` | Same; Verified (`tests/interop/tests/reconnect.rs`), but for `ZMQ_RECONNECT_STOP_AFTER_DISCONNECT`, an Exception |
 | `ZMQ_HELLO_MSG` (d), `ZMQ_DISCONNECT_MSG` (d), `ZMQ_HICCUP_MSG` (d) | `set_hello_message`, `set_disconnect_message`, `set_hiccup_message` | Same; Verified on DEALER and ROUTER (`tests/interop/tests/options.rs`) |
-| `ZMQ_PRIORITY` (d) | | Gap |
+| `ZMQ_PRIORITY` (d) | `set_priority` | Same, but for the abort, an Exception |
 | `ZMQ_BUSY_POLL` (d) | `set_busy_poll` | Same |
 | `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE` (d) | `set_verbose_unsubscribe` | Same; Verified for what is sent (`tests/interop/tests/options.rs`) |
 | `ZMQ_TOPICS_COUNT` (d) | `topics_count` | Same |

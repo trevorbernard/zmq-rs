@@ -224,6 +224,10 @@ pub struct ConnectionConfig {
     /// The SOCKS5 proxy TCP connections are made through
     /// (`ZMQ_SOCKS_PROXY`), none by default.
     pub socks_proxy: Option<SocksProxy>,
+    /// How long a TCP connect may take before the attempt is given up
+    /// and retried (`ZMQ_CONNECT_TIMEOUT`). `None` or zero, the default,
+    /// leaves it to the system.
+    pub connect_timeout: Option<Duration>,
     /// How long the greeting and security handshake may take before the
     /// connection is dropped (`ZMQ_HANDSHAKE_IVL`, default 30 s). `None` or
     /// zero means no limit, as libzmq's 0 does.
@@ -905,6 +909,7 @@ impl ConnectionConfig {
             tcp: TcpTuning::default(),
             backlog: 100,
             socks_proxy: None,
+            connect_timeout: None,
             reconnect_stop: ReconnectStop::default(),
             metadata: Metadata::new(),
             hello_message: Frame::new(),

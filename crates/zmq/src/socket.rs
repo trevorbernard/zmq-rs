@@ -857,11 +857,16 @@ impl<T: SocketType> Socket<T> {
                 type_of_service: options.type_of_service,
                 bind_to_device: options.bind_to_device,
                 busy_poll: None,
+                send_buffer: options.send_buffer,
+                recv_buffer: options.recv_buffer,
+                priority: 0,
+                max_retransmit: options.tcp_max_retransmit,
                 ipv6: options.ipv6.unwrap_or_else(|| context.ipv6()),
             },
             backlog: options.backlog,
             socks_proxy: options.socks_proxy.map(|proxy| proxy.0),
             handshake_timeout: options.handshake_timeout,
+            connect_timeout: options.connect_timeout,
             ..ConnectionConfig::new(T::KIND)
         };
         Self {
@@ -996,6 +1001,33 @@ impl<T: SocketType> Socket<T> {
         self.peers.config_mut().tcp.bind_to_device = Some(device.into());
     }
 
+    /// Changes [`SocketOptions::send_buffer`] for binds and connects made
+    /// from now on; `None` leaves the system's. Those already made keep
+    /// what they had, as in libzmq.
+    pub fn set_send_buffer(&mut self, octets: Option<usize>) {
+        self.peers.config_mut().tcp.send_buffer = octets;
+    }
+
+    /// Changes [`SocketOptions::recv_buffer`] for binds and connects made
+    /// from now on; `None` leaves the system's. Those already made keep
+    /// what they had, as in libzmq.
+    pub fn set_recv_buffer(&mut self, octets: Option<usize>) {
+        self.peers.config_mut().tcp.recv_buffer = octets;
+    }
+
+    /// Changes [`SocketOptions::tcp_max_retransmit`] for binds and connects
+    /// made from now on. Those already made keep what they had, as in
+    /// libzmq.
+    pub fn set_tcp_max_retransmit(&mut self, limit: Duration) {
+        self.peers.config_mut().tcp.max_retransmit = Some(limit);
+    }
+
+    /// Changes [`SocketOptions::connect_timeout`] for connects made from
+    /// now on. Those already made keep what they had, as in libzmq.
+    pub fn set_connect_timeout(&mut self, timeout: Duration) {
+        self.peers.config_mut().connect_timeout = Some(timeout);
+    }
+
     /// Changes [`SocketOptions::ipv6`] for binds and connects made from now
     /// on. Those already made keep what they had, as in libzmq.
     pub fn set_ipv6(&mut self, ipv6: bool) {
@@ -1035,6 +1067,16 @@ impl<T: SocketType> Socket<T> {
     #[cfg(feature = "draft")]
     pub fn set_busy_poll(&mut self, busy_poll: Option<Duration>) {
         self.peers.config_mut().tcp.busy_poll = busy_poll;
+    }
+
+    /// The priority of what TCP connections send, as libzmq's
+    /// `ZMQ_PRIORITY`, a draft option (Linux's `SO_PRIORITY`), for binds
+    /// and connects made from now on. Zero, the default, leaves the
+    /// system's. Ignored where the system does not support or permit it:
+    /// above 6 it takes `CAP_NET_ADMIN`.
+    #[cfg(feature = "draft")]
+    pub fn set_priority(&mut self, priority: u32) {
+        self.peers.config_mut().tcp.priority = priority;
     }
 
     /// Adds a property announced to the peers of binds and connects made

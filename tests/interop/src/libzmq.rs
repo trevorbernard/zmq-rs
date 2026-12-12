@@ -56,6 +56,8 @@ const ZMQ_DONTWAIT: c_int = 1;
 /// [`Socket::set_bytes_option`]; those marked draft need a libzmq with
 /// drafts.
 pub mod option {
+    pub const SNDBUF: i32 = 11;
+    pub const RCVBUF: i32 = 12;
     pub const IPV4ONLY: i32 = 31;
     pub const ROUTER_MANDATORY: i32 = 33;
     pub const IPV6: i32 = 42;
@@ -65,6 +67,8 @@ pub mod option {
     pub const CONFLATE: i32 = 54;
     pub const CONNECT_ROUTING_ID: i32 = 61;
     pub const SOCKS_PROXY: i32 = 68;
+    pub const CONNECT_TIMEOUT: i32 = 79;
+    pub const TCP_MAXRT: i32 = 80;
     pub const INVERT_MATCHING: i32 = 74;
     pub const XPUB_VERBOSER: i32 = 78;
     /// Draft.
@@ -882,6 +886,8 @@ impl Socket {
     }
 }
 
+/// libzmq's `ZMQ_EVENT_CONNECT_DELAYED`.
+pub const EVENT_CONNECT_DELAYED: u16 = 0x0002;
 /// libzmq's `ZMQ_EVENT_CONNECT_RETRIED`, whose value is the interval in
 /// milliseconds.
 pub const EVENT_CONNECT_RETRIED: u16 = 0x0004;
