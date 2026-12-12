@@ -215,6 +215,12 @@ fn last_error() -> io::Error {
 /// libzmq's `EMTHREAD`: no I/O thread is available.
 pub const EMTHREAD: i32 = 156_384_712 + 54;
 
+/// `EHOSTUNREACH`, which libzmq takes from the system where it has one.
+#[cfg(target_os = "linux")]
+pub const EHOSTUNREACH: i32 = 113;
+#[cfg(not(target_os = "linux"))]
+pub const EHOSTUNREACH: i32 = 65;
+
 /// The `errno` libzmq failed with, if `err` is a failure of its own.
 pub fn errno(err: &io::Error) -> Option<i32> {
     Some(err.get_ref()?.downcast_ref::<Failure>()?.errno)
@@ -928,6 +934,17 @@ impl Socket {
             check(unsafe { zmq_send(self.raw.as_ptr(), part.as_ptr().cast(), part.len(), flags) })?;
         }
         Ok(())
+    }
+
+    /// `zmq_socket_get_peer_state` for the peer with routing id `id`:
+    /// the `ZMQ_POLL*` flags of its pipe. Needs a libzmq with drafts.
+    pub fn peer_state(&self, id: &[u8]) -> io::Result<i32> {
+        // SAFETY: zmq_socket_get_peer_state has this signature in zmq.h's
+        // draft API.
+        let peer_state: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> c_int =
+            unsafe { std::mem::transmute(draft_function("zmq_socket_get_peer_state")) };
+        // SAFETY: the socket is open and `id` is valid for its length.
+        check(unsafe { peer_state(self.raw.as_ptr(), id.as_ptr().cast(), id.len()) })
     }
 
     /// Sends `parts` as one message if that can be done at once, as with

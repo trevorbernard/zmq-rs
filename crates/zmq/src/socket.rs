@@ -2582,6 +2582,19 @@ impl fmt::Display for RequestError {
 impl std::error::Error for RequestError {}
 
 impl Socket<Router> {
+    /// Whether the peer with routing id `id` has room for a message, as
+    /// libzmq's `zmq_socket_get_peer_state`, a draft call, reports
+    /// `ZMQ_POLLOUT` for it: what a [`try_send`](Self::try_send) to it
+    /// would find, without sending. `None` if no peer has that id
+    /// (libzmq's `EHOSTUNREACH`). Like libzmq's, it knows the peers the
+    /// socket had taken in when it last sent or received, and takes in
+    /// none itself.
+    #[cfg(feature = "draft")]
+    pub fn peer_has_room(&mut self, id: &RoutingId) -> Option<bool> {
+        let RouterRouting { table, .. } = &mut self.routing;
+        table.has_room(self.peers.list_mut(), id.as_bytes())
+    }
+
     /// Sends `message` to the peer with routing id `to` if it is known and
     /// has room, otherwise hands it back. Never blocks.
     pub fn try_send(

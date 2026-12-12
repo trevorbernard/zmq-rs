@@ -261,7 +261,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_proxy_steerable` | `ProxyControl` | Exception (API shape) |
 | `zmq_socket_monitor`, `zmq_socket_monitor_versioned` (d) | `Socket::monitor`, and `Socket::monitor_of` with a mask | Exception (API shape); see [Monitor events](#monitor-events) |
 | `zmq_socket_monitor_pipes_stats` (d) | | Gap |
-| `zmq_socket_get_peer_state` (d) | | Gap |
+| `zmq_socket_get_peer_state` (d) | `Socket<Router>::peer_has_room`, with the `draft` feature | Same for whether the peer has room, which is all libzmq reports; Verified, with that a peer is not known until the socket next sends or receives (`tests/interop/tests/router.rs`, and libzmq's `router_mandatory`, ported); Exception (API shape): an `Option<bool>`, and only a ROUTER has the method |
 | `zmq_z85_encode`, `zmq_z85_decode` | `z85::encode`, `z85::decode` | Same; Verified, the refused empty text included (`tests/interop/tests/utilities.rs`) |
 | `zmq_curve_keypair`, `zmq_curve_public` | `Keypair::generate`, `Keypair::from_secret`; a secret key as Z85 is `SecretKey::expose_z85` | Same; Verified, each deriving the public key of the other's secret (`tests/interop/tests/utilities.rs`); Exception for a key of the wrong length |
 | `zmq_join`, `zmq_leave`, `zmq_connect_peer` (d) | `join`, `leave`, `connect_peer` | Same |

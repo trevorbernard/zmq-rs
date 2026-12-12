@@ -169,6 +169,19 @@ impl RouterTable {
         }
     }
 
+    /// Whether the peer with `routing_id` has room for a message, as
+    /// libzmq's `zmq_socket_get_peer_state` reports `ZMQ_POLLOUT`; `None`
+    /// if no peer has that id, or it has gone.
+    pub fn has_room(&mut self, peers: &mut PeerList, routing_id: &[u8]) -> Option<bool> {
+        let &key = self.by_identity.get(routing_id)?;
+        let peer = peers.get_mut(key)?;
+        match peer.connection.tx.ready() {
+            Poll::Ready(Ok(())) => Some(true),
+            Poll::Pending => Some(false),
+            Poll::Ready(Err(_)) => None,
+        }
+    }
+
     /// Sends `message` to the peer with `routing_id` if it is known and has
     /// room. Never blocks.
     pub fn try_send(
@@ -260,6 +273,30 @@ mod tests {
             Err(SendError::UnknownPeer(msg("x")))
         );
         assert_eq!(peers.len(), 0);
+    }
+
+    #[test]
+    fn a_table_tells_whether_a_peer_has_room_without_sending() {
+        let (a, mut sa) = connection(1);
+        sa.establish("alice");
+        let mut peers = list(vec![a]);
+        let mut table = RouterTable::default();
+        assert_eq!(
+            table.has_room(&mut peers, b"alice"),
+            None,
+            "not yet taken in"
+        );
+        table.sync(&mut peers);
+        assert_eq!(table.has_room(&mut peers, b"alice"), Some(true));
+        assert_eq!(table.has_room(&mut peers, b"bob"), None);
+
+        assert_eq!(table.try_send(&mut peers, b"alice", msg("1")), Ok(()));
+        assert_eq!(table.has_room(&mut peers, b"alice"), Some(false));
+        assert_eq!(drain(&mut sa), [msg("1")], "asking sent nothing");
+        assert_eq!(table.has_room(&mut peers, b"alice"), Some(true));
+
+        drop(sa);
+        assert_eq!(table.has_room(&mut peers, b"alice"), None);
     }
 
     #[test]

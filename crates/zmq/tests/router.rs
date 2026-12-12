@@ -258,3 +258,30 @@ fn a_router_probes_the_peers_it_connects_to() {
     assert_eq!(from.as_bytes()[0], 0, "a generated id");
     assert_eq!(message, Message::new(Frame::new()));
 }
+
+#[cfg(feature = "draft")]
+#[test]
+fn a_router_tells_whether_a_peer_has_room_without_sending_to_it() {
+    let context = Context::new().unwrap();
+    let (mut router, mut dealer) = router_and_slow_dealer(&context, "room");
+    assert_eq!(router.peer_has_room(&id("nobody")), None);
+    // Taken in by the ROUTER's next send or receive, as in libzmq.
+    assert_eq!(router.peer_has_room(&id("d")), None);
+    assert_eq!(router.try_send(&id("d"), "1"), Ok(()));
+    assert_eq!(router.peer_has_room(&id("d")), Some(true));
+
+    assert_eq!(router.try_send(&id("d"), "2"), Ok(()));
+    assert_eq!(router.peer_has_room(&id("d")), Some(false));
+    assert_eq!(
+        router.try_send(&id("d"), "3"),
+        Err(SendError::Full(Message::from("3")))
+    );
+
+    assert_eq!(dealer.recv_timeout(FIVE).unwrap(), Some(Message::from("1")));
+    assert_eq!(dealer.recv_timeout(FIVE).unwrap(), Some(Message::from("2")));
+    assert_eq!(router.peer_has_room(&id("d")), Some(true));
+    assert_eq!(dealer.try_recv().unwrap(), None, "asking sent nothing");
+
+    drop(dealer);
+    assert_eq!(router.peer_has_room(&id("d")), None);
+}

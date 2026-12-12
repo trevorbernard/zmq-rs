@@ -4,10 +4,10 @@
 //!
 //! zmq-rs's ROUTER is always mandatory: a send to an unknown routing id
 //! fails and hands the message back (README, "Differences from libzmq").
-//! Whether a peer has room is what `try_send` reports, as `Full`.
+//! Whether a peer has room is `peer_has_room`, a draft call as libzmq's is.
 
 use zmq::{
-    Context, Dealer, Hwm, Identity, Message, Router, RoutingId, SendError, Socket, SocketOptions,
+    Context, Dealer, Identity, Message, Router, RoutingId, SendError, Socket, SocketOptions,
 };
 use zmq_test_ports::free_endpoint;
 
@@ -52,9 +52,20 @@ fn basic() {
     );
 }
 
+/// As the C test's `send_msg_to_peer_if_ready`.
+#[cfg(feature = "draft")]
+fn send_msg_to_peer_if_ready(router: &mut Socket<Router>, peer: &RoutingId) -> bool {
+    let ready = router.peer_has_room(peer).expect("the peer is connected");
+    if ready {
+        router.try_send(peer, "Hello").expect("a peer with room");
+    }
+    ready
+}
+
+#[cfg(feature = "draft")]
 #[test]
 fn get_peer_state() {
-    let hwm = Hwm::from(100);
+    let hwm = zmq::Hwm::from(100);
     let context = Context::new().unwrap();
     let mut router = context
         .socket_with::<Router>(SocketOptions::new().send_hwm(hwm))
@@ -80,13 +91,13 @@ fn get_peer_state() {
     let (mut dealer1_sent, mut dealer2_sent, mut dealer1_received) = (0, 0, 0);
     let mut dealer2_blocked = false;
     for _ in 0..10_000 {
-        if router.try_send(&x, "Hello").is_ok() {
+        if send_msg_to_peer_if_ready(&mut router, &x) {
             dealer1_sent += 1;
         }
-        match router.try_send(&y, "Hello") {
-            Ok(()) => dealer2_sent += 1,
-            Err(SendError::Full(_)) => dealer2_blocked = true,
-            Err(error) => panic!("Y is connected: {error}"),
+        if send_msg_to_peer_if_ready(&mut router, &y) {
+            dealer2_sent += 1;
+        } else {
+            dealer2_blocked = true;
         }
         // dealer2 is never read, so its queue fills.
         while let Some(message) = dealer1.try_recv().unwrap() {
@@ -102,6 +113,12 @@ fn get_peer_state() {
     assert!(dealer1_received > 0);
 }
 
-// `test_get_peer_state_corner_cases` passes a null socket, a non-ROUTER
-// socket and an unknown routing id to the C function. The first two cannot
-// be written in zmq-rs; the third is `basic`'s unknown routing id.
+/// The C test also passes a null socket and a non-ROUTER socket, neither of
+/// which can be written here.
+#[cfg(feature = "draft")]
+#[test]
+fn get_peer_state_corner_cases() {
+    let context = Context::new().unwrap();
+    let mut router = context.socket::<Router>().unwrap();
+    assert_eq!(router.peer_has_room(&RoutingId::new("foo").unwrap()), None);
+}

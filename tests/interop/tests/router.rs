@@ -391,3 +391,105 @@ fn we_announce_an_identity_starting_with_a_zero_octet() {
     dealer.send("hello").unwrap();
     assert_eq!(router.recv().unwrap(), [&b"\0ours"[..], b"hello"]);
 }
+
+/// Whether a ROUTER's peer has room, compared with libzmq's draft
+/// `zmq_socket_get_peer_state`.
+#[cfg(feature = "draft")]
+mod peer_state {
+    use zmq::Hwm;
+    use zmq_interop::Peer;
+    use zmq_interop::libzmq::{self, option};
+    use zmtp::SocketType;
+
+    use super::*;
+
+    const FIVE: Duration = Duration::from_secs(5);
+    /// Enough to fill what the system holds for a connection whose peer
+    /// reads nothing.
+    const BODY: usize = 256 * 1024;
+    const SENDS: usize = 256;
+    const POLLOUT: i32 = 2;
+
+    /// Whether the peer `X` has room: before there is one, once it is
+    /// connected and the socket has not been used since, once the socket
+    /// has been, and once the peer has been sent more than it will read.
+    type Rooms = [Option<bool>; 4];
+
+    /// Long enough for a handshake over loopback.
+    const SETTLE: Duration = Duration::from_millis(300);
+
+    /// Asks until the peer is known, as its handshake takes a moment.
+    fn once_known(mut room: impl FnMut() -> Option<bool>) -> Option<bool> {
+        let started = std::time::Instant::now();
+        loop {
+            let known = room();
+            if known.is_some() || started.elapsed() > FIVE {
+                return known;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn theirs() -> Rooms {
+        let router = Socket::new(Kind::Router);
+        router.set_hwm(1, 1);
+        router.set(option::ROUTER_MANDATORY, 1);
+        let addr = router.bind_loopback();
+        let room = || match router.peer_state(b"X") {
+            Ok(state) => Some(state & POLLOUT != 0),
+            Err(err) => {
+                assert_eq!(libzmq::errno(&err), Some(libzmq::EHOSTUNREACH), "{err}");
+                None
+            }
+        };
+        let before = room();
+        let _idle = Peer::connect(addr, SocketType::Dealer, b"X").unwrap();
+        thread::sleep(SETTLE);
+        let unused = room();
+        let connected = once_known(|| {
+            // Any call that has the socket look at what has happened.
+            let _ = router.events();
+            room()
+        });
+        let body = vec![0u8; BODY];
+        let filled = (0..SENDS).any(|_| router.send_now(&[b"X", &body]).is_err());
+        assert!(filled, "libzmq's ROUTER never filled up");
+        [before, unused, connected, room()]
+    }
+
+    fn ours() -> Rooms {
+        let context = Context::new().unwrap();
+        let options = SocketOptions::new().send_hwm(Hwm::from(1));
+        let mut router = context.socket_with::<Router>(options).unwrap();
+        let addr = router
+            .bind("tcp://127.0.0.1:*")
+            .unwrap()
+            .tcp_addr()
+            .unwrap();
+        let x = RoutingId::new("X").unwrap();
+        let before = router.peer_has_room(&x);
+        let _idle = Peer::connect(addr, SocketType::Dealer, b"X").unwrap();
+        thread::sleep(SETTLE);
+        let unused = router.peer_has_room(&x);
+        let connected = once_known(|| {
+            let _ = router.try_recv();
+            router.peer_has_room(&x)
+        });
+        let body = Frame::from(vec![0u8; BODY]);
+        let filled = (0..SENDS).any(|_| {
+            matches!(
+                router.try_send(&x, Message::new(body.clone())),
+                Err(SendError::Full(_))
+            )
+        });
+        assert!(filled, "our ROUTER never filled up");
+        [before, unused, connected, router.peer_has_room(&x)]
+    }
+
+    #[test]
+    fn a_router_tells_whether_a_peer_has_room_as_libzmq_tells_it() {
+        let expected = [None, None, Some(true), Some(false)];
+        assert_eq!(theirs(), expected, "libzmq");
+        assert_eq!(ours(), expected, "zmq-rs");
+    }
+}
