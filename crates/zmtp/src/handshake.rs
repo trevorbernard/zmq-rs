@@ -115,8 +115,11 @@ pub enum HandshakeError {
     Authentication(ZapFailure),
     /// The mechanism requires ZMTP 3.x but the peer speaks 1.0 or 2.0.
     LegacyPeer,
-    /// A CURVE box did not open, or did not hold the keys it should: the
-    /// peer has the wrong key, or the traffic was tampered with.
+    /// A CURVE client's vouch does not hold the keys it should: libzmq's
+    /// `ZMQ_PROTOCOL_ERROR_ZMTP_KEY_EXCHANGE`.
+    KeyExchange,
+    /// A CURVE box did not open: the peer has the wrong key, or the
+    /// traffic was tampered with.
     Cryptographic,
 }
 
@@ -381,6 +384,16 @@ pub(crate) fn malformed(command: &'static str) -> HandshakeError {
     HandshakeError::MalformedCommand(CommandError::Malformed { command })
 }
 
+/// Refuses a command whose name is empty and which holds more than its
+/// name's length: to libzmq it is a command that was not due, where one
+/// too short for its name is malformed.
+pub(crate) fn named(body: &[u8]) -> Result<(), HandshakeError> {
+    match body {
+        [0, _, ..] => Err(unexpected(b"")),
+        _ => Ok(()),
+    }
+}
+
 /// The peer sent the command `name` where another was due.
 pub(crate) fn unexpected(name: &[u8]) -> HandshakeError {
     HandshakeError::UnexpectedCommand(Frame::copy_from_slice(name))
@@ -444,6 +457,7 @@ impl fmt::Display for HandshakeError {
             }
             Self::Authentication(failure) => write!(f, "authentication failed: {failure:?}"),
             Self::LegacyPeer => f.write_str("the security mechanism requires ZMTP 3.x"),
+            Self::KeyExchange => f.write_str("a CURVE vouch does not hold the keys it should"),
             Self::Cryptographic => f.write_str("a CURVE box did not open"),
         }
     }
@@ -733,9 +747,9 @@ mod tests {
         let bad = Incoming::Command(Frame::from(&b"\x05READY\x01"[..]));
         assert_eq!(
             handshake.receive(bad, &mut Vec::new()),
-            Err(HandshakeError::MalformedCommand(CommandError::Malformed {
-                command: "READY"
-            }))
+            Err(HandshakeError::MalformedCommand(
+                CommandError::InvalidMetadata { command: "READY" }
+            ))
         );
     }
 

@@ -33,8 +33,8 @@ use zeroize::Zeroizing;
 use crate::codec::counted_size;
 use crate::command::{encode_metadata, parse_metadata, split_name};
 use crate::handshake::{
-    Rejection, ServerConfig, accept_peer, command_body, local_metadata, malformed, require_zmtp_3,
-    unexpected, write_raw_command, zap_verdict,
+    Rejection, ServerConfig, accept_peer, command_body, local_metadata, malformed, named,
+    require_zmtp_3, unexpected, write_raw_command, zap_verdict,
 };
 use crate::{
     Command, Encoder, Established, Frame, HandshakeError, Identity, Incoming, Keypair, Message,
@@ -210,6 +210,9 @@ pub struct CurveCodec {
 /// Why a frame could not be boxed or unboxed. The connection must close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurveError {
+    /// The peer sent a frame too short for the command name it begins
+    /// with.
+    NoCommandName,
     /// The peer sent something other than a MESSAGE command.
     NotMessage,
     /// A MESSAGE too short to hold a nonce, an authenticator and flags, or
@@ -279,6 +282,12 @@ impl CurveClient {
                 Ok(CurveClientStep::Continue(self))
             }
             (ClientState::WaitingForReady { .. }, b"READY") => self.ready(data, out),
+            // libzmq takes a READY by name whatever it is waiting for, and
+            // fails on what it holds.
+            (ClientState::WaitingForWelcome { .. }, b"READY") if data.len() < SHORT_NONCE + TAG => {
+                Err(malformed("READY"))
+            }
+            (ClientState::WaitingForWelcome { .. }, b"READY") => Err(HandshakeError::Cryptographic),
             (_, name) => Err(unexpected(name)),
         }
     }
@@ -490,7 +499,7 @@ impl CurveServer {
         )?;
         // libzmq checks only C'; RFC 26 asks for S too.
         if vouched[..KEY] != client_transient || vouched[KEY..] != *self.public.as_bytes() {
-            return Err(HandshakeError::Cryptographic);
+            return Err(HandshakeError::KeyExchange);
         }
         let metadata =
             parse_metadata(metadata, "INITIATE").map_err(HandshakeError::MalformedCommand)?;
@@ -631,6 +640,9 @@ impl CurveCodec {
             // allocates a shared header for it.
             Incoming::Message(message) => message.into_iter().next().expect("one frame"),
         };
+        if body.len() <= 1 || body.len() <= usize::from(body[0]) {
+            return Err(CurveError::NoCommandName);
+        }
         let data = body.strip_prefix(MESSAGE).ok_or(CurveError::NotMessage)?;
         if data.len() < SHORT_NONCE + TAG + 1 {
             return Err(CurveError::Malformed);
@@ -743,6 +755,7 @@ fn random<const N: usize>() -> [u8; N] {
 
 /// A command body's name and data, as [`Command::parse`] splits them.
 fn split_command(body: &[u8]) -> Result<(&[u8], &[u8]), HandshakeError> {
+    named(body)?;
     split_name(body).map_err(HandshakeError::MalformedCommand)
 }
 
@@ -792,6 +805,7 @@ impl fmt::Debug for CurveCodec {
 impl fmt::Display for CurveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::NoCommandName => "a CURVE frame without a command name",
             Self::NotMessage => "expected a CURVE MESSAGE command",
             Self::Malformed => "malformed CURVE MESSAGE",
             Self::StaleNonce => "CURVE nonce did not increase",
@@ -1076,6 +1090,10 @@ mod tests {
         );
         assert_eq!(
             server.decode(Incoming::Message(Message::from("plain"))),
+            Err(CurveError::NoCommandName)
+        );
+        assert_eq!(
+            server.decode(Incoming::Command(Frame::from(&b"\x04PING"[..]))),
             Err(CurveError::NotMessage)
         );
         let multipart = Message::try_from(vec![frames[0].clone(), frames[0].clone()]).unwrap();
@@ -1409,7 +1427,7 @@ mod tests {
             assert!(
                 matches!(
                     server.receive(initiate, &mut Vec::new()),
-                    Err(HandshakeError::Cryptographic)
+                    Err(HandshakeError::KeyExchange)
                 ),
                 "wrong transient: {wrong_transient}"
             );
@@ -1516,13 +1534,26 @@ mod tests {
 
     #[test]
     fn a_command_out_of_turn_is_refused() {
-        for name in [&b"READY"[..], b"HELLO", b"PING"] {
+        for name in [&b"HELLO"[..], b"PING"] {
             assert_eq!(
                 client_awaiting_welcome()
                     .receive(zeroed(name, 0), &mut Vec::new())
                     .unwrap_err(),
                 unexpected(name),
                 "a client awaiting WELCOME"
+            );
+        }
+        // libzmq takes a READY by name whenever it comes.
+        for (len, error) in [
+            (SHORT_NONCE + TAG - 1, malformed("READY")),
+            (SHORT_NONCE + TAG, HandshakeError::Cryptographic),
+        ] {
+            assert_eq!(
+                client_awaiting_welcome()
+                    .receive(zeroed(b"READY", len), &mut Vec::new())
+                    .unwrap_err(),
+                error,
+                "a READY of {len} octets to a client awaiting WELCOME"
             );
         }
         let client = run_to_zap(SocketType::Dealer, SocketType::Router).client;

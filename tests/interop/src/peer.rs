@@ -35,6 +35,10 @@ pub enum Security {
     },
 }
 
+/// Changes what a step of a handshake sends: given how many steps have
+/// sent something before it, and the octets it is about to send.
+pub type Tamper = Box<dyn FnMut(usize, &mut Vec<u8>) + Send>;
+
 /// A connection that has completed the greeting and security handshake.
 #[derive(Debug)]
 pub struct Peer {
@@ -78,7 +82,7 @@ impl Peer {
         security: Security,
     ) -> Result<Self, ConnectError> {
         let stream = TcpStream::connect(addr).map_err(ConnectError::Io)?;
-        Self::establish(stream, socket_type, identity, security)
+        Self::establish(stream, socket_type, identity, security, None)
     }
 
     /// Accepts one connection on `listener` with `security`.
@@ -89,14 +93,52 @@ impl Peer {
         security: Security,
     ) -> Result<Self, ConnectError> {
         let (stream, _) = listener.accept().map_err(ConnectError::Io)?;
-        Self::establish(stream, socket_type, identity, security)
+        Self::establish(stream, socket_type, identity, security, None)
     }
 
+    /// Connects to `addr` with `security`, letting `tamper` change what
+    /// each step of the handshake sends before it is sent.
+    pub fn connect_tampering(
+        addr: SocketAddr,
+        socket_type: SocketType,
+        security: Security,
+        tamper: Tamper,
+    ) -> Result<Self, ConnectError> {
+        let stream = TcpStream::connect(addr).map_err(ConnectError::Io)?;
+        Self::establish(
+            stream,
+            socket_type,
+            Identity::default(),
+            security,
+            Some(tamper),
+        )
+    }
+
+    /// Accepts one connection on `listener` with `security`, letting
+    /// `tamper` change what each step of the handshake sends.
+    pub fn accept_tampering(
+        listener: &TcpListener,
+        socket_type: SocketType,
+        security: Security,
+        tamper: Tamper,
+    ) -> Result<Self, ConnectError> {
+        let (stream, _) = listener.accept().map_err(ConnectError::Io)?;
+        Self::establish(
+            stream,
+            socket_type,
+            Identity::default(),
+            security,
+            Some(tamper),
+        )
+    }
+
+    /// Runs the greeting and the handshake of `security` over `stream`.
     fn establish(
         mut stream: TcpStream,
         socket_type: SocketType,
         identity: Identity,
         security: Security,
+        tamper: Option<Tamper>,
     ) -> Result<Self, ConnectError> {
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -118,6 +160,8 @@ impl Peer {
             stream,
             decoder,
             out: Vec::new(),
+            tamper,
+            sent: 0,
         };
         let mut curve = None;
         let established = match security {
@@ -261,6 +305,24 @@ impl Peer {
         self.stream.write_all(&out)
     }
 
+    /// Sends a message as `tamper` leaves its octets, after any CURVE
+    /// boxing.
+    pub fn send_tampered(
+        &mut self,
+        message: &Message,
+        tamper: impl FnOnce(&mut Vec<u8>),
+    ) -> io::Result<()> {
+        let mut out = Vec::new();
+        match &mut self.curve {
+            Some(codec) => codec
+                .encode_message(message, self.encoder, &mut out)
+                .map_err(io::Error::other)?,
+            None => self.encoder.encode(message, &mut out),
+        }
+        tamper(&mut out);
+        self.stream.write_all(&out)
+    }
+
     /// Sends a ZMTP 3.x command.
     pub fn send_command(&mut self, command: &Command) -> io::Result<()> {
         let mut body = Vec::new();
@@ -337,11 +399,20 @@ struct Io {
     stream: TcpStream,
     decoder: Decoder,
     out: Vec<u8>,
+    tamper: Option<Tamper>,
+    /// How many steps have sent something.
+    sent: usize,
 }
 
 impl Io {
     /// Sends pending output, including any ERROR, then passes `result` on.
     fn flush<T>(&mut self, result: Result<T, HandshakeError>) -> Result<T, ConnectError> {
+        if !self.out.is_empty() {
+            if let Some(tamper) = &mut self.tamper {
+                tamper(self.sent, &mut self.out);
+            }
+            self.sent += 1;
+        }
         self.stream.write_all(&self.out).map_err(ConnectError::Io)?;
         self.out.clear();
         result.map_err(ConnectError::Handshake)

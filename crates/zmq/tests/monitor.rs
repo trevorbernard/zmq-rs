@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use zmq::{
     Context, Credential, Event, EventKind, EventMask, HandshakeFailure, Monitor, PlainCredentials,
-    ProtocolErrorKind, Pull, Push, Reconnect, Security, SocketOptions,
+    Pull, Push, Reconnect, Security, SocketOptions,
 };
 use zmq_test_ports::{free_endpoint, free_port};
 use zmq_test_zap::ZapHandler;
@@ -123,33 +123,34 @@ fn closing_a_listener_reports_closed() {
 }
 
 #[test]
-fn an_incompatible_peer_fails_the_handshake_on_both_sides() {
+fn an_incompatible_peer_is_disconnected_and_no_more_is_said_as_libzmq_says_no_more() {
     let context = Context::new().unwrap();
     let mut server_socket = context.socket::<Push>().unwrap();
     let mut server = server_socket.monitor();
     let bound = server_socket.bind(free_endpoint()).unwrap();
-    let mut client_socket = context.socket::<Push>().unwrap();
+    let mut client_socket = context
+        .socket_with::<Push>(SocketOptions::new().reconnect(Reconnect::Never))
+        .unwrap();
     let mut client = client_socket.monitor();
     client_socket.connect(&bound).unwrap();
 
-    let failed = expect(&mut server, |kind| {
-        matches!(kind, EventKind::HandshakeFailed(_))
-    });
-    assert!(
-        matches!(
-            failed.kind,
-            EventKind::HandshakeFailed(HandshakeFailure::Protocol(ref error))
-                if error.kind() == ProtocolErrorKind::Handshake
-        ),
-        "{failed:?}"
+    let disconnected = |kind: &EventKind| *kind == EventKind::Disconnected;
+    assert_eq!(
+        events_until(&mut server, disconnected),
+        [
+            EventKind::Listening,
+            EventKind::Accepted,
+            EventKind::Disconnected
+        ]
     );
-    expect(&mut server, |kind| *kind == EventKind::Disconnected);
-    expect(&mut client, |kind| {
-        matches!(
-            kind,
-            EventKind::HandshakeFailed(HandshakeFailure::Protocol(_))
-        )
-    });
+    assert_eq!(
+        events_until(&mut client, disconnected),
+        [
+            EventKind::ConnectDelayed,
+            EventKind::Connected,
+            EventKind::Disconnected
+        ]
+    );
 }
 
 #[test]

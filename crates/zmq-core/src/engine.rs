@@ -14,17 +14,17 @@ use std::time::{Duration, Instant};
 
 use zmq_pipe::{Reader, ReaderGone, TrySendError, Writer};
 use zmtp::{
-    Command, CurveClient, CurveClientStep, CurveCodec, CurveError, CurveServer, CurveServerStep,
-    DecodeError, Decoder, DecoderConfig, Encoder, Established, Frame, Greeting, GreetingConfig,
-    GreetingError, Group, HandshakeError, Incoming, InvalidZapReply, LegacyPeers, Membership,
-    Message, MessageMetadata, NullHandshake, NullZapConfig, PeerGreeting,
+    Command, CommandError, CurveClient, CurveClientStep, CurveCodec, CurveError, CurveServer,
+    CurveServerStep, DecodeError, Decoder, DecoderConfig, Encoder, Established, Frame, Greeting,
+    GreetingConfig, GreetingError, Group, HandshakeError, Incoming, InvalidZapReply, LegacyPeers,
+    Membership, Message, MessageMetadata, NullHandshake, NullZapConfig, PeerGreeting,
     PendingCurveAuthentication, PendingNullAuthentication, PendingPlainAuthentication, Ping,
     PingContext, PlainClient, PlainClientStep, PlainServer, PlainServerStep, ReadInto, Role,
     ServerConfig, SocketType, Subscription, Ttl, Version, ZapFailure, ZapReply, ZapRequest,
 };
 
 use crate::context::PeerSlot;
-use crate::monitor::{ProtocolDetail, ProtocolError};
+use crate::monitor::{ProtocolCode, ProtocolDetail, ProtocolError};
 use crate::output::Output;
 use crate::socks::{SocksClient, SocksError};
 use crate::transport::Stream;
@@ -190,7 +190,7 @@ pub(crate) enum EngineError {
     PeerClosed,
     Greeting(GreetingError),
     Handshake(HandshakeError),
-    Decode(DecodeError),
+    Decode(#[expect(dead_code, reason = "shown when the error is debugged")] DecodeError),
     /// The handshake took too long, or the peer went quiet past a heartbeat
     /// deadline.
     Timeout,
@@ -222,23 +222,91 @@ fn is_reply(message: &Message) -> bool {
     delimiter.is_some_and(|frame| frame.is_empty()) && frames.next().is_some()
 }
 
-fn protocol(detail: ProtocolDetail) -> HandshakeFailure {
-    HandshakeFailure::Protocol(ProtocolError::new(detail))
+/// libzmq's code for a handshake that `err` ended on a socket of
+/// `security`, or `None` where libzmq closes the connection without
+/// telling its monitors why: its NULL mechanism and its servers say
+/// nothing of metadata they cannot take, and none of them of an ERROR
+/// that holds no ZAP status or of a peer too old for the mechanism.
+fn handshake_code(err: &HandshakeError, security: &Security) -> Option<ProtocolCode> {
+    use ProtocolCode as Code;
+    let server = matches!(
+        security,
+        Security::PlainServer | Security::CurveServer { .. }
+    );
+    let client = matches!(
+        security,
+        Security::PlainClient(_) | Security::CurveClient { .. }
+    );
+    let curve = matches!(
+        security,
+        Security::CurveClient { .. } | Security::CurveServer { .. }
+    );
+    match err {
+        HandshakeError::UnexpectedCommand(_) | HandshakeError::UnexpectedMessage => {
+            Some(Code::UnexpectedCommand)
+        }
+        // Only libzmq's servers look at a command's shape before its name.
+        HandshakeError::MalformedCommand(CommandError::MissingName) if server => {
+            Some(Code::MalformedCommand)
+        }
+        HandshakeError::MalformedCommand(CommandError::MissingName) => {
+            Some(Code::UnexpectedCommand)
+        }
+        HandshakeError::MalformedCommand(CommandError::Malformed { command }) => {
+            Some(match *command {
+                "HELLO" => Code::MalformedHello,
+                // libzmq's CURVE client checks WELCOME's size as it opens it.
+                "WELCOME" if curve => Code::Cryptographic,
+                "WELCOME" => Code::MalformedWelcome,
+                "INITIATE" => Code::MalformedInitiate,
+                "READY" => Code::MalformedReady,
+                "ERROR" => Code::MalformedError,
+                _ => Code::MalformedCommand,
+            })
+        }
+        HandshakeError::MalformedCommand(_)
+        | HandshakeError::IncompatiblePeer { .. }
+        | HandshakeError::UnknownSocketType(_)
+        | HandshakeError::InvalidPeerIdentity => client.then_some(Code::InvalidMetadata),
+        HandshakeError::KeyExchange => Some(Code::KeyExchange),
+        HandshakeError::Cryptographic => Some(Code::Cryptographic),
+        HandshakeError::PeerError(_)
+        | HandshakeError::Authentication(_)
+        | HandshakeError::LegacyPeer => None,
+    }
+}
+
+fn zap_code(reply: &InvalidZapReply) -> ProtocolCode {
+    match reply {
+        InvalidZapReply::Malformed => ProtocolCode::ZapMalformedReply,
+        InvalidZapReply::BadVersion => ProtocolCode::ZapBadVersion,
+        InvalidZapReply::BadRequestId => ProtocolCode::ZapBadRequestId,
+        InvalidZapReply::InvalidStatusCode => ProtocolCode::ZapInvalidStatusCode,
+        InvalidZapReply::InvalidMetadata(_) => ProtocolCode::ZapInvalidMetadata,
+        // The first frame is not the delimiter, and whatever a later
+        // version of `zmtp` adds.
+        _ => ProtocolCode::ZapUnspecified,
+    }
+}
+
+fn protocol(detail: ProtocolDetail, code: ProtocolCode) -> HandshakeFailure {
+    HandshakeFailure::Protocol(ProtocolError::new(detail, code))
 }
 
 impl EngineError {
-    /// What a monitor is told when this ends a handshake, as libzmq tells
-    /// it: authentication with a ZAP status, a protocol error, or no
-    /// detail for a broken connection or a timeout.
-    pub(crate) fn handshake_failure(&self) -> HandshakeFailure {
+    /// What a monitor is told when this ends a handshake on a socket of
+    /// `security`, as libzmq tells it: authentication with a ZAP status,
+    /// a protocol error, no detail for a broken connection or a timeout,
+    /// or nothing at all.
+    pub(crate) fn handshake_failure(&self, security: &Security) -> Option<HandshakeFailure> {
         // A client learns why from the server's ERROR, whose reason is the
         // ZAP status when authentication refused it.
         if let Self::Handshake(HandshakeError::PeerError(reason)) = self
             && let Some(status) = zap_status(reason.as_bytes())
         {
-            return HandshakeFailure::Authentication { status };
+            return Some(HandshakeFailure::Authentication { status });
         }
-        match self {
+        Some(match self {
             Self::Handshake(HandshakeError::Authentication(failure)) => {
                 HandshakeFailure::Authentication {
                     status: match failure {
@@ -248,18 +316,42 @@ impl EngineError {
                     },
                 }
             }
-            Self::Handshake(err) => protocol(ProtocolDetail::Handshake(err.clone())),
-            Self::Greeting(err) => protocol(ProtocolDetail::Greeting(err.clone())),
-            Self::Decode(err) => protocol(ProtocolDetail::Decode(err.clone())),
-            Self::Curve(err) => protocol(ProtocolDetail::Curve(*err)),
-            Self::Zap(err) => protocol(ProtocolDetail::Zap(err.clone())),
+            Self::Handshake(err) => protocol(
+                ProtocolDetail::Handshake(err.clone()),
+                handshake_code(err, security)?,
+            ),
+            Self::Greeting(err @ GreetingError::MechanismMismatch { .. }) => protocol(
+                ProtocolDetail::Greeting(err.clone()),
+                ProtocolCode::MechanismMismatch,
+            ),
+            Self::Zap(err) => protocol(ProtocolDetail::Zap(err.clone()), zap_code(err)),
+            // libzmq closes on these without telling its monitors why.
+            Self::Greeting(_) | Self::Decode(_) | Self::Curve(_) => return None,
             Self::Io(_)
             | Self::PeerClosed
             | Self::Timeout
             | Self::Proxy(_)
             | Self::NotAReply
             | Self::NoZapHandler => HandshakeFailure::NoDetail,
-        }
+        })
+    }
+
+    /// The protocol error a CURVE peer made after its handshake, which
+    /// libzmq reports as a failed handshake all the same.
+    pub(crate) fn after_handshake(&self) -> Option<HandshakeFailure> {
+        let Self::Curve(err) = self else {
+            return None;
+        };
+        let code = match err {
+            CurveError::NoCommandName => ProtocolCode::MalformedCommand,
+            CurveError::NotMessage => ProtocolCode::UnexpectedCommand,
+            CurveError::Malformed => ProtocolCode::MalformedMessage,
+            CurveError::StaleNonce => ProtocolCode::InvalidSequence,
+            CurveError::Cryptographic => ProtocolCode::Cryptographic,
+            // Ours to send, not the peer's mistake.
+            CurveError::NonceExhausted | CurveError::MessageTooLarge => return None,
+        };
+        Some(protocol(ProtocolDetail::Curve(*err), code))
     }
 
     /// Whether the peer's host refused the connection: nothing listens
@@ -1339,6 +1431,112 @@ fn announce(message: &mut Message, metadata: &mut Option<MessageMetadata>, confl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn each_side() -> [Security; 5] {
+        let keys = || zmtp::Keypair::generate();
+        [
+            Security::Null,
+            Security::PlainClient(zmtp::PlainCredentials {
+                username: zmtp::Credential::default(),
+                password: zmtp::Credential::default(),
+            }),
+            Security::PlainServer,
+            Security::curve_client(keys(), keys().public()),
+            Security::curve_server(keys()),
+        ]
+    }
+
+    /// The code a monitor is given for `err` on each of [`each_side`].
+    fn codes(err: HandshakeError) -> [Option<ProtocolCode>; 5] {
+        each_side().map(|security| {
+            match EngineError::Handshake(err.clone()).handshake_failure(&security) {
+                Some(HandshakeFailure::Protocol(error)) => Some(error.code()),
+                None => None,
+                other => panic!("{other:?}"),
+            }
+        })
+    }
+
+    #[test]
+    fn a_handshake_error_has_the_code_libzmq_gives_it_on_that_side() {
+        use ProtocolCode as Code;
+        let malformed =
+            |command| HandshakeError::MalformedCommand(CommandError::Malformed { command });
+        let metadata =
+            HandshakeError::MalformedCommand(CommandError::InvalidMetadata { command: "READY" });
+        let unexpected = Some(Code::UnexpectedCommand);
+        // Null, PLAIN client, PLAIN server, CURVE client, CURVE server.
+        assert_eq!(
+            codes(HandshakeError::MalformedCommand(CommandError::MissingName)),
+            [
+                unexpected,
+                unexpected,
+                Some(Code::MalformedCommand),
+                unexpected,
+                Some(Code::MalformedCommand)
+            ],
+            "only libzmq's servers look at a command's shape first"
+        );
+        let clients_only = [None, Some(Code::InvalidMetadata)];
+        let [null, client] = clients_only;
+        for err in [
+            metadata,
+            HandshakeError::IncompatiblePeer {
+                peer: SocketType::Pull,
+            },
+            HandshakeError::UnknownSocketType(Frame::from("NEW")),
+            HandshakeError::InvalidPeerIdentity,
+        ] {
+            assert_eq!(
+                codes(err.clone()),
+                [null, client, null, client, null],
+                "{err:?}"
+            );
+        }
+        assert_eq!(
+            codes(malformed("WELCOME"))[1..4],
+            [
+                Some(Code::MalformedWelcome),
+                Some(Code::MalformedWelcome),
+                Some(Code::Cryptographic)
+            ],
+            "libzmq's CURVE client checks WELCOME's size as it opens it"
+        );
+        for (err, code) in [
+            (malformed("HELLO"), Code::MalformedHello),
+            (malformed("INITIATE"), Code::MalformedInitiate),
+            (malformed("READY"), Code::MalformedReady),
+            (malformed("ERROR"), Code::MalformedError),
+            (HandshakeError::UnexpectedMessage, Code::UnexpectedCommand),
+            (HandshakeError::KeyExchange, Code::KeyExchange),
+            (HandshakeError::Cryptographic, Code::Cryptographic),
+        ] {
+            assert_eq!(codes(err.clone()), [Some(code); 5], "{err:?}");
+        }
+        let reason = zmtp::ErrorReason::new("no").unwrap();
+        for err in [
+            HandshakeError::PeerError(reason),
+            HandshakeError::LegacyPeer,
+        ] {
+            assert_eq!(codes(err.clone()), [None; 5], "{err:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_peer_s_curve_mistakes_are_reported_after_a_handshake() {
+        let after = |err| match EngineError::Curve(err).after_handshake() {
+            Some(HandshakeFailure::Protocol(error)) => Some(error.code()),
+            None => None,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            after(CurveError::StaleNonce),
+            Some(ProtocolCode::InvalidSequence)
+        );
+        assert_eq!(after(CurveError::NonceExhausted), None, "ours to send");
+        assert_eq!(after(CurveError::MessageTooLarge), None, "ours to send");
+        assert!(EngineError::PeerClosed.after_handshake().is_none());
+    }
 
     #[test]
     fn a_reply_has_a_delimiter_and_a_body() {

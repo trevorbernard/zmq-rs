@@ -1080,11 +1080,13 @@ impl Session {
             }
             return;
         }
-        if !progress.established {
-            monitor.emit(
-                self.ends(),
-                EventKind::HandshakeFailed(err.handshake_failure()),
-            );
+        let failure = if progress.established {
+            err.after_handshake()
+        } else {
+            err.handshake_failure(&self.config.security)
+        };
+        if let Some(failure) = failure {
+            monitor.emit(self.ends(), EventKind::HandshakeFailed(failure));
         }
         monitor.emit(self.ends(), EventKind::Disconnected);
         // A ROUTER told of disconnections hears of this one after

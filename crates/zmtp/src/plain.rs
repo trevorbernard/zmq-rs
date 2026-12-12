@@ -15,8 +15,8 @@ use zeroize::Zeroizing;
 
 use crate::command::{encode_metadata, parse_metadata};
 use crate::handshake::{
-    Rejection, ServerConfig, accept_peer, command_body, local_metadata, malformed, require_zmtp_3,
-    unexpected, write_command, write_raw_command, zap_verdict,
+    Rejection, ServerConfig, accept_peer, command_body, local_metadata, malformed, named,
+    require_zmtp_3, unexpected, write_command, write_raw_command, zap_verdict,
 };
 use crate::{
     Authenticated, Command, Credential, ErrorReason, Established, HandshakeError, Identity,
@@ -227,7 +227,9 @@ const WELCOME: &str = "WELCOME";
 const INITIATE: &str = "INITIATE";
 
 fn parse(incoming: Incoming) -> Result<Command, HandshakeError> {
-    Command::parse(&command_body(incoming)?).map_err(HandshakeError::MalformedCommand)
+    let body = command_body(incoming)?;
+    named(&body)?;
+    Command::parse(&body).map_err(HandshakeError::MalformedCommand)
 }
 
 /// libzmq declares its PLAIN error prefix as the C literal `"\x05ERROR"`, in
@@ -699,7 +701,7 @@ mod tests {
             welcomed_server()
                 .receive(raw("INITIATE", b"\x01"), &mut Vec::new())
                 .unwrap_err(),
-            HandshakeError::MalformedCommand(CommandError::Malformed {
+            HandshakeError::MalformedCommand(CommandError::InvalidMetadata {
                 command: "INITIATE"
             })
         );

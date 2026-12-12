@@ -44,7 +44,15 @@ Not planned unless someone asks for them.
 Each breaks an application that works on libzmq, or changes what a peer
 sees, with no safety gain.
 
-None are open. Each was closed from a test that libzmq passed and zmq-rs
+Two are open, found and held as they are by
+`tests/interop/tests/protocol_errors.rs`:
+
+| libzmq | zmq-rs |
+|---|---|
+| Takes a handshake command sent as a message frame, without the command flag | Refuses it as a message sent before the handshake is done; its monitor is told `UnexpectedCommand` |
+| Takes metadata in which a property has no name | Refuses the command. Its monitor is told nothing on a NULL socket or a server, and `InvalidMetadata` on a client |
+
+The others were closed, each from a test that libzmq passed and zmq-rs
 failed; two turned out not to be what was listed, and stand as
 Exceptions.
 
@@ -72,7 +80,7 @@ Divergences that stand.
 | `zmq_curve_public` takes a secret key of any length: from fewer than 40 characters it derives a key with what its buffer held, and it writes more past the buffer | `KeyError::Length` (`tests/interop/tests/utilities.rs`) |
 | A heartbeat TTL of 65.6 s or more overflows | Held without overflow |
 | CURVE's vouch is checked against the client's short-term key only | Also against the server's long-term key |
-| PLAIN's ERROR is sent as `^RROR` (libzmq#4943) | Sent as the RFC has it; both forms accepted. The one Exception that is neither a hazard nor an API shape: copying the bug would fail every other implementation |
+| PLAIN's ERROR is sent as `^RROR` (libzmq#4943), and its client knows no other: the RFC's ERROR is `UNEXPECTED_COMMAND` to its monitor, whatever it holds | Sent as the RFC has it; both forms accepted, and reported alike (`tests/interop/tests/protocol_errors.rs`). The one Exception that is neither a hazard nor an API shape: copying the bug would fail every other implementation |
 
 **API shape: the same Capability, typed.**
 
@@ -109,7 +117,7 @@ Divergences that stand.
 | A queue's writer learns of what its reader took in batches, so over `tcp` and `ipc` a send can be refused before the HWM is reached | It learns at once: a send is refused only when the queue is full | Fewer refusals; nothing that was sent on libzmq is refused |
 | The socket file of an `ipc` path is left when its listener closes; only that of an `ipc://*` bind is removed | Removed, if it is still the file the listener made (`tests/interop/tests/ipc.rs`) | Nothing can connect to the file libzmq leaves, and its next bind removes it |
 | A source address or SOCKS proxy that cannot be resolved, or a host that is empty, is accepted by a connect and never connects | `InvalidEndpoint` at once | Never worked in libzmq |
-| Closes on a socket-type mismatch | Sends ERROR, then closes | RFC 37; Unverified that libzmq treats the two alike |
+| Closes on a socket-type mismatch | Sends ERROR, then closes | RFC 37. Verified that the monitor of a libzmq NULL socket or CURVE client is told nothing of either (`tests/interop/tests/protocol_errors.rs`); a libzmq PLAIN client's is told `UNEXPECTED_COMMAND`, by the Exception above |
 | Application metadata names are any octets | RFC 37's characters, compared without case | Never valid on the wire |
 | A ZMTP 1.0 subscriber is reported only when it leaves, as a cancel | Reported as `Subscribe("")` on arrival too | libzmq's cancel has no subscription to match |
 | A socket's `ZMQ_FD` descriptor also turns readable for commands that change none of its events | Readable when an event may have changed, at a shutdown, and when first made | `ZMQ_FD` documents a descriptor readable with no event to show as something to ignore; what it does promise holds for both (`tests/interop/tests/socket_fd.rs`) |
@@ -270,8 +278,8 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `CONNECT_DELAYED` | `ConnectDelayed`, before `Connected` or `Closed` for every `tcp` attempt and for no `ipc` one | Same; Verified (`tests/interop/tests/monitor_events.rs`, `reconnect.rs`, `tcp_options.rs`) |
 | `CLOSE_FAILED` | `CloseFailed`, in place of `Closed`, for an `ipc://*` listener whose file or directory could not be removed | Same; Verified for a file that is gone, and for a named path, which reports `Closed` (`tests/interop/tests/monitor_events.rs`) |
 | `MONITOR_STOPPED` | `MonitorStopped`, as `recv`'s error | Same |
-| `HANDSHAKE_SUCCEEDED`, `HANDSHAKE_FAILED_NO_DETAIL`, `_PROTOCOL`, `_AUTH` | `HandshakeSucceeded`, `HandshakeFailed` | Same |
-| The `ZMQ_PROTOCOL_ERROR_*` codes | Five kinds: greeting, handshake, decode, CURVE, ZAP. A ZAP one holds an `InvalidZapReply`, which has each of libzmq's `ZMQ_PROTOCOL_ERROR_ZAP_*` | Gap for the others |
+| `HANDSHAKE_SUCCEEDED`, `HANDSHAKE_FAILED_NO_DETAIL`, `_PROTOCOL`, `_AUTH` | `HandshakeSucceeded`, `HandshakeFailed` | Same; Verified for which of them, or none, follows each of some ninety mistakes a NULL, PLAIN or CURVE peer can make, among them a CURVE message spoilt after the handshake, which is a failed handshake to libzmq (`tests/interop/tests/protocol_errors.rs`) |
+| The `ZMQ_PROTOCOL_ERROR_*` codes | `ProtocolError::code`, a `ProtocolCode`, whose `number` is libzmq's | Same; Verified for the ZMTP codes in the same test, and for four ZAP ones by libzmq's own (`crates/zmq/tests/libzmq/security_zap.rs`). Unverified, as read from libzmq's source: `KEY_EXCHANGE`, a CURVE client's `INVALID_METADATA`, `ZAP_UNSPECIFIED`, `ZAP_INVALID_METADATA`. N/A: `ZMTP_UNSPECIFIED`, for a state libzmq's source says no peer can cause, and `WS_UNSPECIFIED` |
 | The mask of events asked for | `Socket::monitor_of` with an `EventMask`; `Socket::monitor` asks for every event | Same; Verified (`tests/interop/tests/monitor_events.rs`) |
 | An event's endpoint: what was connected to, as written; a listener's; and for an accepted connection the address it was accepted at | `Event::endpoint` | Same; Verified, for a listener on every interface too (`tests/interop/tests/monitor_events.rs`) |
 | An event's local and remote address (d) | `Event::local`, `Event::remote`, on every event | Same; Verified (`tests/interop/tests/monitor_events.rs`) |

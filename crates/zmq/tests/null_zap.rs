@@ -8,8 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use zmq::{
-    Context, EventKind, HandshakeFailure, Monitor, ProtocolErrorKind, Pull, Push, SocketOptions,
-    ZapDomain, ZapReply,
+    Context, EventKind, HandshakeFailure, Monitor, Pull, Push, SocketOptions, ZapDomain, ZapReply,
 };
 use zmq_test_ports::free_endpoint;
 use zmq_test_zap::ZapHandler;
@@ -80,13 +79,13 @@ fn a_zmtp_1_0_peer_is_refused() {
     let bound = pull.bind(free_endpoint()).unwrap();
     let mut legacy = TcpStream::connect(bound.tcp_addr().unwrap()).unwrap();
     legacy.write_all(b"\x01\x00\x06\x00hello").unwrap();
-    // Refused at the greeting, as libzmq refuses it, before any handshake.
+    // Refused at the greeting, as libzmq refuses it, and no more said of
+    // it than libzmq says: that it was disconnected.
+    let failed = std::cell::Cell::new(false);
     expect(&mut server, |kind| {
-        matches!(
-            kind,
-            EventKind::HandshakeFailed(HandshakeFailure::Protocol(error))
-                if error.kind() == ProtocolErrorKind::Greeting
-        )
+        failed.set(failed.get() || matches!(kind, EventKind::HandshakeFailed(_)));
+        *kind == EventKind::Disconnected
     });
+    assert!(!failed.get());
     assert_eq!(pull.try_recv().unwrap(), None);
 }

@@ -50,7 +50,7 @@ pub use io_thread::ThreadOptions;
 pub use load_balancer::LoadBalancer;
 pub use monitor::{
     Event, EventKind, EventMask, HandshakeFailure, Monitor, MonitorSink, MonitorStopped,
-    ProtocolError, ProtocolErrorKind,
+    ProtocolCode, ProtocolError, ProtocolErrorKind,
 };
 pub use pair::Pair;
 pub use peers::{EndpointId, Peer, PeerKey, PeerList, Peers, noop_context};

@@ -111,6 +111,8 @@ pub enum CommandError {
     Malformed { command: &'static str },
     /// A JOIN or LEAVE group is invalid.
     InvalidGroup(InvalidGroup),
+    /// The named command's metadata ends inside a property.
+    InvalidMetadata { command: &'static str },
     /// A metadata property has an empty name.
     EmptyPropertyName,
 }
@@ -228,7 +230,7 @@ pub(crate) fn parse_metadata(
     mut data: &[u8],
     command: &'static str,
 ) -> Result<Metadata, CommandError> {
-    let malformed = || CommandError::Malformed { command };
+    let malformed = || CommandError::InvalidMetadata { command };
     let mut properties = Vec::new();
     while let Some((&name_len, rest)) = data.split_first() {
         if name_len == 0 {
@@ -510,6 +512,7 @@ impl fmt::Display for CommandError {
         match self {
             Self::MissingName => f.write_str("command has no name"),
             Self::Malformed { command } => write!(f, "malformed {command} command"),
+            Self::InvalidMetadata { command } => write!(f, "malformed {command} metadata"),
             Self::InvalidGroup(err) => write!(f, "invalid group: {err}"),
             Self::EmptyPropertyName => f.write_str("metadata property has an empty name"),
         }
@@ -641,7 +644,7 @@ mod tests {
         for cut in (7..full.len()).filter(|&cut| cut != first_property_end) {
             assert_eq!(
                 Command::parse(&full[..cut]),
-                Err(CommandError::Malformed { command: "READY" }),
+                Err(CommandError::InvalidMetadata { command: "READY" }),
                 "cut at {cut}"
             );
         }
@@ -649,7 +652,7 @@ mod tests {
         trailing.push(0x01);
         assert_eq!(
             Command::parse(&trailing),
-            Err(CommandError::Malformed { command: "READY" })
+            Err(CommandError::InvalidMetadata { command: "READY" })
         );
     }
 

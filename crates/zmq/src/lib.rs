@@ -161,8 +161,8 @@ pub use socket::{HearsDisconnects, HearsHiccups, SendsHello};
 #[doc(inline)]
 pub use zmq_core::{
     Event, EventKind, EventMask, HandshakeFailure, Heartbeat, Linger, MessageProperties,
-    MonitorStopped, ProtocolError, ProtocolErrorKind, Reconnect, ReplyError, Security, SendError,
-    ShutdownTimedOut, TcpKeepalive, Verbosity, XPubEvent,
+    MonitorStopped, ProtocolCode, ProtocolError, ProtocolErrorKind, Reconnect, ReplyError,
+    Security, SendError, ShutdownTimedOut, TcpKeepalive, Verbosity, XPubEvent,
 };
 #[cfg(feature = "draft")]
 #[doc(inline)]

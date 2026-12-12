@@ -13,7 +13,7 @@ pub mod libzmq;
 pub mod link;
 mod peer;
 
-pub use peer::{ConnectError, Peer, Security};
+pub use peer::{ConnectError, Peer, Security, Tamper};
 
 /// The `ZMQ_EVENT_*` number libzmq gives the event that `kind` is.
 pub fn event_number(kind: &zmq::EventKind) -> u16 {

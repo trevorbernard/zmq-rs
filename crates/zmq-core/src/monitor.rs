@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use zmq_pipe::{Hwm, Reader, RecvTimeoutError, TryRecvError, Writer, pipe};
-use zmtp::{CurveError, DecodeError, GreetingError, HandshakeError, InvalidZapReply};
+use zmtp::{CurveError, GreetingError, HandshakeError, InvalidZapReply};
 
 /// Events a monitor holds before dropping new ones, as libzmq's monitor
 /// socket does at its default HWM.
@@ -233,16 +233,20 @@ pub enum HandshakeFailure {
     NoDetail,
 }
 
-/// The protocol error that ended a handshake. It displays what the peer
-/// got wrong; [`kind`](Self::kind) tells which part of the protocol.
+/// The protocol error that ended a handshake, or that a CURVE peer made
+/// after one. It displays what the peer got wrong; [`code`](Self::code)
+/// is libzmq's name for it, and [`kind`](Self::kind) the part of the
+/// protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProtocolError(ProtocolDetail);
+pub struct ProtocolError {
+    detail: ProtocolDetail,
+    code: ProtocolCode,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProtocolDetail {
     Greeting(GreetingError),
     Handshake(HandshakeError),
-    Decode(DecodeError),
     Curve(CurveError),
     Zap(InvalidZapReply),
 }
@@ -255,36 +259,115 @@ pub enum ProtocolErrorKind {
     Greeting,
     /// The mechanism's handshake commands.
     Handshake,
-    /// The framing of what the peer sent.
-    Decode,
-    /// CURVE's own rules.
+    /// A CURVE message after the handshake.
     Curve,
     /// The ZAP handler's reply to the server that asked it about a peer.
     Zap,
 }
 
 impl ProtocolError {
-    pub(crate) fn new(detail: ProtocolDetail) -> Self {
-        Self(detail)
+    pub(crate) fn new(detail: ProtocolDetail, code: ProtocolCode) -> Self {
+        Self { detail, code }
+    }
+
+    /// What libzmq calls it: the value of its
+    /// `ZMQ_EVENT_HANDSHAKE_FAILED_PROTOCOL`.
+    pub fn code(&self) -> ProtocolCode {
+        self.code
     }
 
     pub fn kind(&self) -> ProtocolErrorKind {
-        match self.0 {
+        match self.detail {
             ProtocolDetail::Greeting(_) => ProtocolErrorKind::Greeting,
             ProtocolDetail::Handshake(_) => ProtocolErrorKind::Handshake,
-            ProtocolDetail::Decode(_) => ProtocolErrorKind::Decode,
             ProtocolDetail::Curve(_) => ProtocolErrorKind::Curve,
             ProtocolDetail::Zap(_) => ProtocolErrorKind::Zap,
         }
     }
 
     fn detail(&self) -> &(dyn std::error::Error + 'static) {
-        match &self.0 {
+        match &self.detail {
             ProtocolDetail::Greeting(err) => err,
             ProtocolDetail::Handshake(err) => err,
-            ProtocolDetail::Decode(err) => err,
             ProtocolDetail::Curve(err) => err,
             ProtocolDetail::Zap(err) => err,
+        }
+    }
+}
+
+/// libzmq's `ZMQ_PROTOCOL_ERROR_*`: what a peer, or the ZAP handler, got
+/// wrong, as far as libzmq tells one mistake from another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ProtocolCode {
+    /// A command that was not the one due: `ZMTP_UNEXPECTED_COMMAND`.
+    UnexpectedCommand,
+    /// A CURVE message whose nonce did not increase:
+    /// `ZMTP_INVALID_SEQUENCE`.
+    InvalidSequence,
+    /// A CURVE vouch that does not hold the keys it should:
+    /// `ZMTP_KEY_EXCHANGE`.
+    KeyExchange,
+    /// A frame too short for the command name it begins with:
+    /// `ZMTP_MALFORMED_COMMAND_UNSPECIFIED`.
+    MalformedCommand,
+    /// `ZMTP_MALFORMED_COMMAND_MESSAGE`.
+    MalformedMessage,
+    /// `ZMTP_MALFORMED_COMMAND_HELLO`.
+    MalformedHello,
+    /// `ZMTP_MALFORMED_COMMAND_INITIATE`.
+    MalformedInitiate,
+    /// `ZMTP_MALFORMED_COMMAND_ERROR`.
+    MalformedError,
+    /// `ZMTP_MALFORMED_COMMAND_READY`.
+    MalformedReady,
+    /// `ZMTP_MALFORMED_COMMAND_WELCOME`.
+    MalformedWelcome,
+    /// Metadata a client cannot take from its server:
+    /// `ZMTP_INVALID_METADATA`.
+    InvalidMetadata,
+    /// A CURVE box that did not open: `ZMTP_CRYPTOGRAPHIC`.
+    Cryptographic,
+    /// A greeting that names another mechanism:
+    /// `ZMTP_MECHANISM_MISMATCH`.
+    MechanismMismatch,
+    /// `ZAP_UNSPECIFIED`.
+    ZapUnspecified,
+    /// `ZAP_MALFORMED_REPLY`.
+    ZapMalformedReply,
+    /// `ZAP_BAD_REQUEST_ID`.
+    ZapBadRequestId,
+    /// `ZAP_BAD_VERSION`.
+    ZapBadVersion,
+    /// `ZAP_INVALID_STATUS_CODE`.
+    ZapInvalidStatusCode,
+    /// `ZAP_INVALID_METADATA`.
+    ZapInvalidMetadata,
+}
+
+impl ProtocolCode {
+    /// libzmq's number for it, as in `zmq.h`.
+    pub fn number(self) -> u32 {
+        match self {
+            Self::UnexpectedCommand => 0x1000_0001,
+            Self::InvalidSequence => 0x1000_0002,
+            Self::KeyExchange => 0x1000_0003,
+            Self::MalformedCommand => 0x1000_0011,
+            Self::MalformedMessage => 0x1000_0012,
+            Self::MalformedHello => 0x1000_0013,
+            Self::MalformedInitiate => 0x1000_0014,
+            Self::MalformedError => 0x1000_0015,
+            Self::MalformedReady => 0x1000_0016,
+            Self::MalformedWelcome => 0x1000_0017,
+            Self::InvalidMetadata => 0x1000_0018,
+            Self::Cryptographic => 0x1100_0001,
+            Self::MechanismMismatch => 0x1100_0002,
+            Self::ZapUnspecified => 0x2000_0000,
+            Self::ZapMalformedReply => 0x2000_0001,
+            Self::ZapBadRequestId => 0x2000_0002,
+            Self::ZapBadVersion => 0x2000_0003,
+            Self::ZapInvalidStatusCode => 0x2000_0004,
+            Self::ZapInvalidMetadata => 0x2000_0005,
         }
     }
 }
@@ -294,7 +377,6 @@ impl fmt::Display for ProtocolError {
         let part = match self.kind() {
             ProtocolErrorKind::Greeting => "greeting",
             ProtocolErrorKind::Handshake => "handshake",
-            ProtocolErrorKind::Decode => "framing",
             ProtocolErrorKind::Curve => "CURVE",
             ProtocolErrorKind::Zap => "ZAP",
         };
@@ -518,7 +600,10 @@ mod tests {
     #[test]
     fn each_kind_has_the_bit_of_libzmq_s_event() {
         let not_found = io::ErrorKind::NotFound;
-        let protocol = ProtocolError(ProtocolDetail::Greeting(GreetingError::LegacyPeerRefused));
+        let protocol = ProtocolError::new(
+            ProtocolDetail::Curve(CurveError::Cryptographic),
+            ProtocolCode::Cryptographic,
+        );
         let bits = [
             (EventKind::Connected, 0x0001),
             (EventKind::ConnectDelayed, 0x0002),

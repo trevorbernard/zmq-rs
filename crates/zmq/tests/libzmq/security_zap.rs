@@ -9,15 +9,14 @@
 //! Where libzmq's handler leaves a reply unfinished, by sending all but
 //! its last frame, ours does not reply: a zmq-rs message is sent whole.
 
-use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use zmq::{
-    Context, Credential, Dealer, EventKind, HandshakeFailure, Identity, InvalidZapReply, Keypair,
-    Linger, Message, Monitor, PlainCredentials, PublicKey, Rep, Security, Socket, SocketOptions,
+    Context, Credential, Dealer, EventKind, HandshakeFailure, Identity, Keypair, Linger, Message,
+    Monitor, PlainCredentials, ProtocolCode, PublicKey, Rep, Security, Socket, SocketOptions,
     ZapDomain,
 };
 use zmq_test_ports::free_endpoint;
@@ -312,20 +311,20 @@ fn zap_unsuccessful(mut pair: Pair, expected: impl Fn(&HandshakeFailure) -> bool
 
 /// libzmq's `test_zap_protocol_error`: the server reports the reply's
 /// fault, `ZMQ_PROTOCOL_ERROR_ZAP_*`, and nothing gets through.
-fn zap_protocol_error(mechanism: Mechanism, protocol: Protocol, expected: &InvalidZapReply) {
+fn zap_protocol_error(mechanism: Mechanism, protocol: Protocol, expected: ProtocolCode) {
     let context = Context::new().unwrap();
     let pair = connect(&context, mechanism, Some(protocol), false);
-    zap_unsuccessful(pair, |failure| {
-        matches!(failure, HandshakeFailure::Protocol(error)
-            if error.source().and_then(|fault| fault.downcast_ref()) == Some(expected))
-    });
+    zap_unsuccessful(
+        pair,
+        |failure| matches!(failure, HandshakeFailure::Protocol(error) if error.code() == expected),
+    );
 }
 
 fn zap_protocol_error_wrong_version(mechanism: Mechanism) {
     zap_protocol_error(
         mechanism,
         Protocol::WrongVersion,
-        &InvalidZapReply::BadVersion,
+        ProtocolCode::ZapBadVersion,
     );
 }
 
@@ -333,7 +332,7 @@ fn zap_protocol_error_wrong_request_id(mechanism: Mechanism) {
     zap_protocol_error(
         mechanism,
         Protocol::WrongRequestId,
-        &InvalidZapReply::BadRequestId,
+        ProtocolCode::ZapBadRequestId,
     );
 }
 
@@ -341,7 +340,7 @@ fn zap_protocol_error_wrong_status_invalid(mechanism: Mechanism) {
     zap_protocol_error(
         mechanism,
         Protocol::StatusInvalid,
-        &InvalidZapReply::InvalidStatusCode,
+        ProtocolCode::ZapInvalidStatusCode,
     );
 }
 
@@ -349,7 +348,7 @@ fn zap_protocol_error_too_many_parts(mechanism: Mechanism) {
     zap_protocol_error(
         mechanism,
         Protocol::TooManyParts,
-        &InvalidZapReply::Malformed,
+        ProtocolCode::ZapMalformedReply,
     );
 }
 
