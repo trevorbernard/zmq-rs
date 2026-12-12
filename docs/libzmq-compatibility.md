@@ -68,6 +68,7 @@ Divergences that stand.
 | Aborts on a PLAIN server with `ZMQ_ZAP_ENFORCE_DOMAIN` and no ZAP domain, at its first client | Asks the ZAP handler, as without enforcing (`tests/interop/tests/zap_handler.rs`) |
 | Aborts on a socket bound at `inproc://zeromq.zap.01` that is not a REP, a ROUTER or a SERVER | The client gets no answer and waits out the handshake timeout: it is not let in for want of a handler |
 | A PING shorter than its TTL is read out of bounds | Refused |
+| `zmq_curve_public` takes a secret key of any length: from fewer than 40 characters it derives a key with what its buffer held, and it writes more past the buffer | `KeyError::Length` (`tests/interop/tests/utilities.rs`) |
 | A heartbeat TTL of 65.6 s or more overflows | Held without overflow |
 | CURVE's vouch is checked against the client's short-term key only | Also against the server's long-term key |
 | PLAIN's ERROR is sent as `^RROR` (libzmq#4943) | Sent as the RFC has it; both forms accepted. The one Exception that is neither a hazard nor an API shape: copying the bug would fail every other implementation |
@@ -248,10 +249,11 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_socket_monitor`, `zmq_socket_monitor_versioned` (d) | `Socket::monitor`, and `Socket::monitor_of` with a mask | Exception (API shape); see [Monitor events](#monitor-events) |
 | `zmq_socket_monitor_pipes_stats` (d) | | Gap |
 | `zmq_socket_get_peer_state` (d) | | Gap |
-| `zmq_z85_encode`, `zmq_z85_decode` | Keys only; the general codec is not exported by `zmq` | Gap |
-| `zmq_curve_keypair`, `zmq_curve_public` | `Keypair::generate`, `Keypair::from_secret` | Same; Gap: a secret key as Z85 |
+| `zmq_z85_encode`, `zmq_z85_decode` | `z85::encode`, `z85::decode` | Same; Verified, the refused empty text included (`tests/interop/tests/utilities.rs`) |
+| `zmq_curve_keypair`, `zmq_curve_public` | `Keypair::generate`, `Keypair::from_secret`; a secret key as Z85 is `SecretKey::expose_z85` | Same; Verified, each deriving the public key of the other's secret (`tests/interop/tests/utilities.rs`); Exception for a key of the wrong length |
 | `zmq_join`, `zmq_leave`, `zmq_connect_peer` (d) | `join`, `leave`, `connect_peer` | Same |
-| `zmq_version`, `zmq_has` | | Gap |
+| `zmq_has` | `has`: `ipc` on Unix, `curve`, and `draft` with the feature | Same; Verified (`tests/interop/tests/utilities.rs`) |
+| `zmq_version` | `version`, this crate's: each reports its own | Same |
 | `zmq_errno`, `zmq_strerror`, `zmq_atomic_counter_*`, `zmq_stopwatch_*`, `zmq_sleep`, `zmq_threadstart`, `zmq_threadclose` | | N/A |
 | The ZAP handler at `inproc://zeromq.zap.01`, consulted by every socket of the context | A REP or ROUTER bound there, which reads and writes RFC 27's frames, or `ZapRequest` and `ZapReply` made from them | Same; Verified for the request's frames, a reply's effect and a SERVER bound there, which never answers (`tests/interop/tests/zap_handler.rs`), and for a handler that answers wrongly or not at all by libzmq's `security_zap`, ported |
 

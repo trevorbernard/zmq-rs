@@ -122,6 +122,11 @@ unsafe extern "C" {
     fn zmq_msg_gets(msg: *const RawMsg, property: *const c_char) -> *const c_char;
     fn zmq_errno() -> c_int;
     fn zmq_has(capability: *const c_char) -> c_int;
+    fn zmq_version(major: *mut c_int, minor: *mut c_int, patch: *mut c_int);
+    fn zmq_z85_encode(dest: *mut c_char, data: *const u8, size: usize) -> *mut c_char;
+    fn zmq_z85_decode(dest: *mut u8, string: *const c_char) -> *mut u8;
+    fn zmq_curve_keypair(public: *mut c_char, secret: *mut c_char) -> c_int;
+    fn zmq_curve_public(public: *mut c_char, secret: *const c_char) -> c_int;
     fn zmq_msg_init_size(msg: *mut RawMsg, size: usize) -> c_int;
     fn zmq_msg_send(msg: *mut RawMsg, socket: *mut c_void, flags: c_int) -> c_int;
     fn zmq_strerror(errnum: c_int) -> *const c_char;
@@ -1138,6 +1143,65 @@ pub fn has(capability: &str) -> bool {
     let capability = CString::new(capability).unwrap();
     // SAFETY: `capability` is a valid C string for the call.
     unsafe { zmq_has(capability.as_ptr()) != 0 }
+}
+
+/// libzmq's version: major, minor and patch (`zmq_version`).
+pub fn version() -> (i32, i32, i32) {
+    let (mut major, mut minor, mut patch) = (0, 0, 0);
+    // SAFETY: each is a valid `int` to write to.
+    unsafe { zmq_version(&mut major, &mut minor, &mut patch) };
+    (major, minor, patch)
+}
+
+/// `data` as Z85 (`zmq_z85_encode`), or `None` where libzmq refuses it.
+pub fn z85_encode(data: &[u8]) -> Option<String> {
+    let mut text = vec![0u8; data.len() * 5 / 4 + 8];
+    // SAFETY: `text` has room for five characters to every four octets
+    // of `data`, and the NUL after them.
+    let encoded = unsafe { zmq_z85_encode(text.as_mut_ptr().cast(), data.as_ptr(), data.len()) };
+    if encoded.is_null() {
+        return None;
+    }
+    let len = text.iter().position(|&octet| octet == 0)?;
+    text.truncate(len);
+    String::from_utf8(text).ok()
+}
+
+/// What the Z85 `text` decodes to (`zmq_z85_decode`), or `None` where
+/// libzmq refuses it. `text` has no NUL in it.
+pub fn z85_decode(text: &[u8]) -> Option<Vec<u8>> {
+    let c_text = CString::new(text).unwrap();
+    let mut data = vec![0u8; text.len() * 4 / 5 + 8];
+    // SAFETY: `data` has room for four octets to every five characters
+    // of `c_text`, a valid C string.
+    let decoded = unsafe { zmq_z85_decode(data.as_mut_ptr(), c_text.as_ptr()) };
+    if decoded.is_null() {
+        return None;
+    }
+    data.truncate(text.len() / 5 * 4);
+    Some(data)
+}
+
+/// A new CURVE key pair, public then secret, each as Z85
+/// (`zmq_curve_keypair`). Needs a libzmq with CURVE.
+pub fn curve_keypair() -> (String, String) {
+    let (mut public, mut secret) = ([0u8; 41], [0u8; 41]);
+    // SAFETY: each has room for 40 characters and the NUL after them.
+    check(unsafe { zmq_curve_keypair(public.as_mut_ptr().cast(), secret.as_mut_ptr().cast()) })
+        .expect("zmq_curve_keypair");
+    let text = |key: [u8; 41]| String::from_utf8(key[..40].to_vec()).unwrap();
+    (text(public), text(secret))
+}
+
+/// The public key, as Z85, of the Z85 `secret` (`zmq_curve_public`), or
+/// why libzmq would not derive it.
+pub fn curve_public(secret: &str) -> io::Result<String> {
+    let secret = CString::new(secret).unwrap();
+    let mut public = [0u8; 41];
+    // SAFETY: `public` has room for 40 characters and the NUL after
+    // them, and `secret` is a valid C string.
+    check(unsafe { zmq_curve_public(public.as_mut_ptr().cast(), secret.as_ptr()) })?;
+    Ok(String::from_utf8(public[..40].to_vec()).unwrap())
 }
 
 /// Whether libzmq's draft sockets can be tested; skips otherwise.

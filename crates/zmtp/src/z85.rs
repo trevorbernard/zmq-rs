@@ -7,7 +7,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Z85Error {
     /// Binary input must be a multiple of 4 octets; text a multiple of 5
-    /// characters. Z85 never pads.
+    /// characters, and not empty. Z85 never pads.
     Length,
     /// A character outside the Z85 alphabet.
     Character(char),
@@ -36,10 +36,11 @@ pub fn encode(data: &[u8]) -> Result<String, Z85Error> {
     Ok(text)
 }
 
-/// Decodes `text`, whose length must be a multiple of 5.
+/// Decodes `text`, whose length must be a multiple of 5 and not zero:
+/// libzmq refuses the empty text, though it is what no octets encode to.
 pub fn decode(text: &str) -> Result<Vec<u8>, Z85Error> {
     let octets = text.as_bytes();
-    if !octets.len().is_multiple_of(5) {
+    if octets.is_empty() || !octets.len().is_multiple_of(5) {
         return Err(Z85Error::Length);
     }
     let mut data = Vec::with_capacity(octets.len() / 5 * 4);
@@ -97,6 +98,8 @@ mod tests {
     fn lengths_must_be_whole_groups() {
         assert_eq!(encode(&[1, 2, 3]), Err(Z85Error::Length));
         assert_eq!(decode("Hell"), Err(Z85Error::Length));
+        // As libzmq, which encodes no octets to it all the same.
+        assert_eq!(decode(""), Err(Z85Error::Length));
     }
 
     #[test]

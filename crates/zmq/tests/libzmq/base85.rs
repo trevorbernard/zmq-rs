@@ -1,8 +1,8 @@
 //! libzmq's `tests/test_base85.cpp`: Z85 (RFC 32), as `zmq_z85_encode`
-//! and `zmq_z85_decode`. zmq-rs's codec is `zmtp::z85`; its errors stand
+//! and `zmq_z85_decode`. zmq-rs's codec is `zmq::z85`; its errors stand
 //! for libzmq's `EINVAL`.
 
-use zmtp::z85;
+use zmq::z85;
 
 /// RFC 32's test vector.
 const DECODED: [u8; 8] = [0x86, 0x4F, 0xD2, 0x6F, 0xB5, 0x59, 0xF7, 0x5B];

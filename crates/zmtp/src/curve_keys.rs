@@ -67,6 +67,12 @@ impl SecretKey {
         decode_key(text).map(Self)
     }
 
+    /// The 40-character Z85 form, as libzmq's `zmq_curve_keypair` writes a
+    /// secret key. Keep it secret: it is wiped when dropped.
+    pub fn expose_z85(&self) -> Zeroizing<String> {
+        Zeroizing::new(z85::encode(&self.0[..]).expect("32 octets are whole Z85 groups"))
+    }
+
     /// The 32 octets. Keep them secret.
     pub fn expose(&self) -> &[u8; 32] {
         &self.0
@@ -176,6 +182,10 @@ mod tests {
         assert_eq!(
             PublicKey::from_z85(SERVER_PUBLIC).unwrap().to_z85(),
             SERVER_PUBLIC
+        );
+        assert_eq!(
+            *SecretKey::from_z85(SERVER_SECRET).unwrap().expose_z85(),
+            SERVER_SECRET
         );
     }
 

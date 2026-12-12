@@ -145,13 +145,21 @@ proptest! {
         let whole = &data[..data.len() / 4 * 4];
         let encoded = z85::encode(whole).expect("whole groups");
         prop_assert_eq!(encoded.len(), whole.len() / 4 * 5);
-        prop_assert_eq!(z85::decode(&encoded), Ok(whole.to_vec()));
+        // libzmq decodes no text to nothing: it refuses it.
+        let decoded = if whole.is_empty() {
+            Err(z85::Z85Error::Length)
+        } else {
+            Ok(whole.to_vec())
+        };
+        prop_assert_eq!(z85::decode(&encoded), decoded);
         if whole.len() != data.len() {
             prop_assert_eq!(z85::encode(&data), Err(z85::Z85Error::Length));
         }
         match z85::decode(&text) {
             Ok(decoded) => prop_assert_eq!(z85::encode(&decoded), Ok(text)),
-            Err(z85::Z85Error::Length) => prop_assert!(!text.len().is_multiple_of(5)),
+            Err(z85::Z85Error::Length) => {
+                prop_assert!(text.is_empty() || !text.len().is_multiple_of(5));
+            }
             Err(z85::Z85Error::Character(c)) => {
                 prop_assert!(text.contains(c), "{:?} is not in {:?}", c, text);
             }

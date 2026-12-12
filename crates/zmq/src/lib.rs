@@ -175,11 +175,52 @@ pub use zmtp::{
     Credential, EmptyMessage, Frame, Identity, InvalidIdentity, InvalidName, InvalidZapReply,
     InvalidZapRequest, KeyError, Keypair, Message, MessageMetadata, Metadata, PlainCredentials,
     PropertyName, PublicKey, SecretKey, TooLong, Ttl, TtlTooLong, ZapCredentials, ZapDomain,
-    ZapReply, ZapRequest,
+    ZapReply, ZapRequest, Zeroizing,
 };
 #[cfg(feature = "draft")]
 #[doc(inline)]
 pub use zmtp::{Group, InvalidGroup};
+
+/// Z85 (RFC 32): binary data as printable text, four octets to five
+/// characters, as libzmq's `zmq_z85_encode` and `zmq_z85_decode`.
+///
+/// ```
+/// let text = zmq::z85::encode(&[0x86, 0x4F, 0xD2, 0x6F, 0xB5, 0x59, 0xF7, 0x5B]).unwrap();
+/// assert_eq!(text, "HelloWorld");
+/// assert_eq!(zmq::z85::decode("HelloWorld").unwrap().len(), 8);
+/// ```
+pub mod z85 {
+    #[doc(inline)]
+    pub use zmtp::z85::{Z85Error, decode, encode};
+}
+
+/// Whether this library has `capability`, as libzmq's `zmq_has`: `ipc`
+/// on Unix, `curve` always, and `draft` if built with the `draft`
+/// feature. Anything else is not had, as in libzmq, which knows names
+/// only as it writes them: `IPC` is none.
+///
+/// ```
+/// assert!(zmq::has("curve"));
+/// assert!(!zmq::has("pgm"));
+/// ```
+#[must_use]
+pub fn has(capability: &str) -> bool {
+    capability == "curve"
+        || (cfg!(unix) && capability == "ipc")
+        || (cfg!(feature = "draft") && capability == "draft")
+}
+
+/// This library's version, as libzmq's `zmq_version` is libzmq's:
+/// major, minor and patch. It is not the version of a libzmq.
+#[must_use]
+pub fn version() -> (u32, u32, u32) {
+    let part = |text: &str| text.parse().expect("cargo gives a number");
+    (
+        part(env!("CARGO_PKG_VERSION_MAJOR")),
+        part(env!("CARGO_PKG_VERSION_MINOR")),
+        part(env!("CARGO_PKG_VERSION_PATCH")),
+    )
+}
 
 /// The iterators over a [`Message`]'s frames.
 pub mod message {

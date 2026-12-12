@@ -299,6 +299,7 @@ prefixes are `WELCOME-`, `COOKIE--` and `VOUCH---`.
 ### Z85 (RFC 32)
 
 - Binary length must be a multiple of 4 and string length a multiple of 5. Each group of 4 octets is a big-endian u32.
+- libzmq refuses to decode the empty string, though it encodes no octets to it; so does `z85::decode`.
 - Test vector: `86 4F D2 6F B5 59 F7 5B` ↔ `HelloWorld`.
 
 **Design:** `PublicKey::from_z85` accepts exactly 40 characters. The generic

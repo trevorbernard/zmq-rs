@@ -60,3 +60,5 @@ pub use zap::{
     Authenticated, Credential, InvalidZapReply, InvalidZapRequest, PlainCredentials,
     ZapCredentials, ZapDomain, ZapFailure, ZapReply, ZapRequest,
 };
+#[doc(no_inline)]
+pub use zeroize::Zeroizing;
