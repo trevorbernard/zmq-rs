@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use std::sync::mpsc;
-use std::task::{Context as TaskContext, Poll};
+use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use atomic_waker::AtomicWaker;
@@ -576,6 +576,20 @@ struct PeerSlotInner {
     /// in its handshake, as routing does on every call, takes no lock.
     set: AtomicBool,
     established: Mutex<Option<Established>>,
+    /// Raised while `stats` holds a question, so a session finds out
+    /// without the lock each time it runs.
+    stats_asked: AtomicBool,
+    stats: Mutex<StatsAsked>,
+}
+
+/// A socket's question about its pipes, and who answers it.
+#[derive(Debug, Default)]
+struct StatsAsked {
+    /// How many messages the socket counts towards the peer, while the
+    /// question is open.
+    outbound: Option<u64>,
+    /// Wakes the session that answers, once one serves these pipes.
+    session: Option<Waker>,
 }
 
 impl PeerSlot {
@@ -587,6 +601,44 @@ impl PeerSlot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(established);
         self.0.set.store(true, Ordering::Release);
+    }
+
+    /// Names the session that answers for these pipes, and wakes it if
+    /// the socket has asked already.
+    pub(crate) fn serve(&self, session: Waker) {
+        let mut stats = self.stats();
+        if stats.outbound.is_some() {
+            session.wake_by_ref();
+        }
+        stats.session = Some(session);
+    }
+
+    /// Asks the session to report the pipes to monitors, given the
+    /// socket's count of messages towards the peer. A session that
+    /// has yet to take the pipes up answers once it has; over `inproc`
+    /// there is none, and no answer.
+    pub(crate) fn ask_stats(&self, outbound: u64) {
+        let mut stats = self.stats();
+        stats.outbound = Some(outbound);
+        self.0.stats_asked.store(true, Ordering::Release);
+        if let Some(session) = &stats.session {
+            session.wake_by_ref();
+        }
+    }
+
+    /// The socket's count, if it has asked since the last answer.
+    pub(crate) fn take_stats_asked(&self) -> Option<u64> {
+        if !self.0.stats_asked.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut stats = self.stats();
+        self.0.stats_asked.store(false, Ordering::Release);
+        stats.outbound.take()
+    }
+
+    /// Ignores poisoning: each field is replaced whole.
+    fn stats(&self) -> MutexGuard<'_, StatsAsked> {
+        self.0.stats.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn get(&self) -> Option<Established> {

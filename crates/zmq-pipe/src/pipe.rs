@@ -469,6 +469,18 @@ impl<T> Writer<T> {
         read - read % low_water_mark(Some(hwm))
     }
 
+    /// How many items libzmq would say are queued, for its
+    /// `ZMQ_EVENT_PIPES_STATS`: those sent, less those the reader had
+    /// taken when it last passed a low-water mark's worth, as libzmq's
+    /// `_msgs_written - _peers_msgs_read`, which a reader brings up to
+    /// date that often. Without a high-water mark it never does, and
+    /// this is every item ever sent.
+    #[must_use]
+    pub fn backlog(&self) -> u64 {
+        let heard = self.shared.hwm().map_or(0, |hwm| self.heard(hwm));
+        self.written.saturating_sub(heard)
+    }
+
     /// As [`poll_ready`](Self::poll_ready), registering no waker: `Pending`
     /// means the pipe is full now.
     pub fn ready(&mut self) -> Poll<Result<(), ReaderGone>> {
@@ -782,6 +794,33 @@ mod tests {
 
     fn wakes(count: &Count) -> usize {
         count.0.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_backlog_counts_from_the_last_low_water_mark_the_reader_passed() {
+        // A mark of 4 has a low-water mark of 2.
+        let (mut writer, mut reader) = pipe(hwm(4));
+        assert_eq!(writer.backlog(), 0);
+        for item in 0..3 {
+            writer.try_send(item).unwrap();
+        }
+        assert_eq!(writer.backlog(), 3);
+        reader.try_recv().unwrap();
+        assert_eq!(writer.backlog(), 3, "one taken is not yet told");
+        reader.try_recv().unwrap();
+        assert_eq!(writer.backlog(), 1);
+        reader.try_recv().unwrap();
+        assert_eq!(writer.backlog(), 1);
+    }
+
+    #[test]
+    fn a_backlog_without_a_mark_counts_everything_ever_sent() {
+        let (mut writer, mut reader) = pipe(Hwm::Unlimited);
+        for item in 0..3 {
+            writer.try_send(item).unwrap();
+            reader.try_recv().unwrap();
+        }
+        assert_eq!(writer.backlog(), 3);
     }
 
     #[test]

@@ -7,8 +7,7 @@
 //! not ported: `test_monitor_invalid_protocol_fails` and
 //! `test_monitor_versioned_invalid_socket_type`, which check the endpoint
 //! and the reading socket's type; the `_tipc` case, as zmq-rs has no TIPC;
-//! and the `test_monitor_versioned_stats_*` cases, as it has no
-//! `ZMQ_EVENT_PIPES_STATS`; and `test_monitor_versioned_basic_tcp_ipv4`,
+//! and `test_monitor_versioned_basic_tcp_ipv4`,
 //! which here would be `monitor_basic_tcp` again, as zmq-rs has one version
 //! of events, which carry both the one endpoint of libzmq's version 1
 //! events and the local and remote addresses of its version 2 events.
@@ -146,4 +145,111 @@ fn monitor_versioned_basic_tcp_ipv6() {
 fn monitor_versioned_basic_ipc() {
     // An `ipc` client's end has no name of its own.
     monitor_basic("ipc://*", "ipc://", false);
+}
+
+/// As libzmq's `test_monitor_versioned_stats`: a PUSH that has filled
+/// four PULLs, one of which is then drained, reports each connection's
+/// queue. The C test also asks of a null socket and of an unmonitored
+/// one (`test_monitor_invalid_protocol_fails`); the latter is here.
+#[cfg(feature = "draft")]
+fn monitor_versioned_stats(bind: &str, prefix: &'static str, ipv6: bool) {
+    use zmq::{EventMask, Hwm, PipesStatsError, Pull, Push};
+
+    const PULLS: usize = 4;
+    const SEND_HWM: usize = 500;
+    // Small, so that messages cannot wait in flight.
+    const TCP_BUFFER_SIZE: usize = 4096;
+
+    let bind = bind.to_owned();
+    within(FIVE * 6, move || {
+        let context = Context::new().unwrap();
+        let zero_linger = SocketOptions::new()
+            .linger(Linger::For(Duration::ZERO))
+            .ipv6(ipv6);
+
+        let mut unmonitored = context.socket::<Push>().unwrap();
+        assert_eq!(
+            unmonitored.monitor_pipes_stats(),
+            Err(PipesStatsError::NotMonitored)
+        );
+
+        let options = zero_linger
+            .clone()
+            .send_hwm(Hwm::from(SEND_HWM))
+            .send_buffer(TCP_BUFFER_SIZE);
+        let mut push = context.socket_with::<Push>(options).unwrap();
+        let mut push_mon = push.monitor_of(EventMask::PIPES_STATS);
+        // Fails while there are no pipes to monitor.
+        assert_eq!(push.monitor_pipes_stats(), Err(PipesStatsError::NoPipes));
+        let server_endpoint = push.bind(&bind).unwrap().to_string();
+
+        let mut pulls: Vec<_> = (0..PULLS)
+            .map(|_| {
+                let options = zero_linger
+                    .clone()
+                    .recv_hwm(Hwm::from(SEND_HWM))
+                    .recv_buffer(TCP_BUFFER_SIZE);
+                let mut pull = context.socket_with::<Pull>(options).unwrap();
+                pull.connect(&server_endpoint).unwrap();
+                pull
+            })
+            .collect();
+
+        // Saturate every pipe, the PUSH's and the PULL's, of every
+        // connection, and the TCP buffers too.
+        let data = zmq::Frame::from(vec![0u8; TCP_BUFFER_SIZE * 2]);
+        let send_count = SEND_HWM * 2 * PULLS;
+        for _ in 0..send_count {
+            push.send_timeout(data.clone(), FIVE).expect("sent");
+        }
+
+        // Drain one of the PULLs.
+        for _ in 0..send_count / 4 {
+            let _ = pulls[0].recv_timeout(Duration::from_millis(10));
+        }
+        std::thread::sleep(crate::support::SETTLE);
+
+        push.monitor_pipes_stats().unwrap();
+        let mut queued = Vec::new();
+        for _ in 0..PULLS {
+            let event = next_event(&mut push_mon).expect("the monitor is still running");
+            assert_eq!(event.local.as_deref(), Some(server_endpoint.as_str()));
+            let remote = event.remote.expect("a peer's address");
+            assert!(remote.starts_with(prefix), "{remote}");
+            let EventKind::PipesStats { outbound, inbound } = event.kind else {
+                panic!("not pipes statistics: {:?}", event.kind);
+            };
+            assert_eq!(inbound, 0);
+            queued.push(outbound);
+        }
+        // The drained PULL's connection came first, as it connected first.
+        let full = SEND_HWM as u64;
+        assert_eq!(queued, [0, full, full, full]);
+    });
+}
+
+#[cfg(feature = "draft")]
+#[test]
+fn monitor_versioned_stats_tcp_ipv4() {
+    monitor_versioned_stats(&free_endpoint(), "tcp://127.0.0.1:", false);
+}
+
+#[cfg(feature = "draft")]
+#[test]
+fn monitor_versioned_stats_tcp_ipv6() {
+    if TcpListener::bind("[::1]:0").is_err() {
+        eprintln!("ipv6 is not available");
+        return;
+    }
+    monitor_versioned_stats(
+        &format!("tcp://[::1]:{}", free_port().port()),
+        "tcp://[::1]:",
+        true,
+    );
+}
+
+#[cfg(all(unix, feature = "draft"))]
+#[test]
+fn monitor_versioned_stats_ipc() {
+    monitor_versioned_stats("ipc://*", "ipc://", false);
 }

@@ -1157,6 +1157,23 @@ impl<T: SocketType> Socket<T> {
         crate::Monitor::new(self.peers.monitor_of(mask))
     }
 
+    /// Asks for an [`EventKind::PipesStats`](crate::EventKind::PipesStats)
+    /// about each of the socket's connections, as libzmq's draft
+    /// `zmq_socket_monitor_pipes_stats`: how many messages each has
+    /// queued towards its peer and from it. The events reach monitors
+    /// that ask for [`EventMask::PIPES_STATS`](crate::EventMask::PIPES_STATS),
+    /// as [`monitor`](Self::monitor) does, shortly after the call.
+    ///
+    /// Fails if no monitor asks for them, or the socket has no
+    /// connections. Like libzmq's, it asks about the connections the
+    /// socket had taken in when it last sent or received. A connection
+    /// not yet made reports too, with no local address. An `inproc`
+    /// connection reports nothing.
+    #[cfg(feature = "draft")]
+    pub fn monitor_pipes_stats(&mut self) -> Result<(), crate::PipesStatsError> {
+        self.peers.ask_pipes_stats()
+    }
+
     /// Binds `endpoint`, such as `tcp://*:5555`, `tcp://127.0.0.1:*`,
     /// `tcp://eth0:5555` (an interface), `ipc:///tmp/feed`, `ipc://*`, `ipc://@name` (Linux, Android) or
     /// `inproc://name`, and accepts peers on it. Returns where it is bound:

@@ -215,6 +215,15 @@ fn last_error() -> io::Error {
 /// libzmq's `EMTHREAD`: no I/O thread is available.
 pub const EMTHREAD: i32 = 156_384_712 + 54;
 
+/// `EINVAL`, the same number on Linux and macOS.
+pub const EINVAL: i32 = 22;
+
+/// `EAGAIN`.
+#[cfg(target_os = "linux")]
+pub const EAGAIN: i32 = 11;
+#[cfg(not(target_os = "linux"))]
+pub const EAGAIN: i32 = 35;
+
 /// `EHOSTUNREACH`, which libzmq takes from the system where it has one.
 #[cfg(target_os = "linux")]
 pub const EHOSTUNREACH: i32 = 113;
@@ -600,10 +609,28 @@ impl Socket {
         Monitor(self.monitor_reader(&endpoint, &c_endpoint))
     }
 
+    /// `zmq_socket_monitor_pipes_stats`: asks for a `ZMQ_EVENT_PIPES_STATS`
+    /// event about each of the socket's pipes. Needs a libzmq with drafts.
+    pub fn monitor_pipes_stats(&self) -> io::Result<()> {
+        // SAFETY: zmq_socket_monitor_pipes_stats has this signature in
+        // zmq.h's draft API.
+        let pipes_stats: unsafe extern "C" fn(*mut c_void) -> c_int =
+            unsafe { std::mem::transmute(draft_function("zmq_socket_monitor_pipes_stats")) };
+        // SAFETY: the socket is live.
+        check(unsafe { pipes_stats(self.raw.as_ptr()) }).map(drop)
+    }
+
     /// Every event libzmq reports about this socket from now on, as
     /// its version 2 events, which name both ends
     /// (`zmq_socket_monitor_versioned`). Needs a libzmq with drafts.
     pub fn monitor_v2(&self) -> MonitorV2 {
+        self.monitor_v2_of(0xFFFF)
+    }
+
+    /// The version 2 events in `mask`, of `ZMQ_EVENT_*` bits, among them
+    /// [`EVENT_PIPES_STATS`], that libzmq reports about this socket from
+    /// now on. Needs a libzmq with drafts.
+    pub fn monitor_v2_of(&self, mask: u64) -> MonitorV2 {
         let (endpoint, c_endpoint) = Self::monitor_endpoint();
         // SAFETY: zmq_socket_monitor_versioned has this signature in
         // zmq.h's draft API.
@@ -619,7 +646,7 @@ impl Socket {
             monitor_versioned(
                 self.raw.as_ptr(),
                 c_endpoint.as_ptr(),
-                0xFFFF,
+                mask,
                 2,
                 Kind::Pair as c_int,
             )
@@ -1126,11 +1153,49 @@ impl Monitor {
     }
 }
 
+/// `ZMQ_EVENT_PIPES_STATS`, a draft event of version 2 monitors only.
+pub const EVENT_PIPES_STATS: u64 = 0x10000;
+
+/// What a `ZMQ_EVENT_PIPES_STATS` says of one pipe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipeStats {
+    pub local: String,
+    pub remote: String,
+    /// Messages queued towards the peer.
+    pub outbound: u64,
+    /// Messages queued from the peer.
+    pub inbound: u64,
+}
+
 /// The version 2 events of a libzmq socket, from [`Socket::monitor_v2`].
 #[derive(Debug)]
 pub struct MonitorV2(Socket);
 
 impl MonitorV2 {
+    /// The outbound and inbound counts of every `ZMQ_EVENT_PIPES_STATS`
+    /// that comes until `quiet` passes without an event, with the local
+    /// and the remote address it names.
+    pub fn pipes_stats_until_quiet(&self, quiet: Duration) -> Vec<PipeStats> {
+        self.0.set_receive_timeout(quiet);
+        std::iter::from_fn(|| self.0.recv().ok())
+            .filter_map(|frames| {
+                let number =
+                    |frame: &Vec<u8>| Some(u64::from_ne_bytes(frame.get(..8)?.try_into().ok()?));
+                // The event, how many values, the values, then both ends.
+                let [event, _count, outbound, inbound, local, remote] = &frames[..] else {
+                    return None;
+                };
+                (number(event)? == EVENT_PIPES_STATS).then_some(())?;
+                Some(PipeStats {
+                    local: String::from_utf8_lossy(local).into_owned(),
+                    remote: String::from_utf8_lossy(remote).into_owned(),
+                    outbound: number(outbound)?,
+                    inbound: number(inbound)?,
+                })
+            })
+            .collect()
+    }
+
     /// Every event that comes until `quiet` passes without one: its
     /// `ZMQ_EVENT_*` number, and the local and the remote address it
     /// names, either of which may be empty.

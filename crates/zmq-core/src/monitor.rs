@@ -78,6 +78,18 @@ pub enum EventKind {
     HandshakeFailed(HandshakeFailure),
     /// A connection that was up has ended.
     Disconnected,
+    /// How much one connection has queued, as libzmq's draft
+    /// `ZMQ_EVENT_PIPES_STATS`: the answer to
+    /// [`Peers::ask_pipes_stats`](crate::Peers::ask_pipes_stats), one
+    /// for each connection. Each count is as libzmq counts it: from
+    /// the last time the reading end passed half the high-water mark,
+    /// and without a mark, everything ever sent.
+    PipesStats {
+        /// Messages queued towards the peer.
+        outbound: u64,
+        /// Messages queued from the peer.
+        inbound: u64,
+    },
 }
 
 impl EventKind {
@@ -94,6 +106,7 @@ impl EventKind {
             Self::Closed => EventMask::CLOSED,
             Self::CloseFailed(_) => EventMask::CLOSE_FAILED,
             Self::Disconnected => EventMask::DISCONNECTED,
+            Self::PipesStats { .. } => EventMask::PIPES_STATS,
             Self::HandshakeSucceeded => EventMask::HANDSHAKE_SUCCEEDED,
             Self::HandshakeFailed(HandshakeFailure::NoDetail) => {
                 EventMask::HANDSHAKE_FAILED_NO_DETAIL
@@ -122,7 +135,7 @@ impl EventKind {
 /// assert!(EventMask::ALL.contains(mask));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EventMask(u16);
+pub struct EventMask(u32);
 
 impl EventMask {
     /// [`EventKind::Connected`].
@@ -154,8 +167,10 @@ impl EventMask {
     /// [`EventKind::HandshakeFailed`] with
     /// [`HandshakeFailure::Authentication`].
     pub const HANDSHAKE_FAILED_AUTH: Self = Self(0x4000);
-    /// Every kind, libzmq's `ZMQ_EVENT_ALL`.
-    pub const ALL: Self = Self(0xFFFF);
+    /// [`EventKind::PipesStats`], a draft event in libzmq.
+    pub const PIPES_STATS: Self = Self(0x1_0000);
+    /// Every kind, libzmq's `ZMQ_EVENT_ALL_V2`.
+    pub const ALL: Self = Self(0x1_FFFF);
 
     /// Whether every kind in `other` is asked for.
     #[must_use]
@@ -432,6 +447,13 @@ impl MonitorSink {
         Monitor { events }
     }
 
+    /// Whether any monitor still listening asked for a kind in `mask`.
+    pub(crate) fn asks(&self, mask: EventMask) -> bool {
+        self.lock()
+            .iter()
+            .any(|monitor| !monitor.events.is_closed() && monitor.mask.0 & mask.0 != 0)
+    }
+
     /// Reports an event to every monitor that asked for its kind,
     /// forgetting monitors that are gone. Costs a lock and nothing more
     /// while nobody monitors.
@@ -462,6 +484,28 @@ impl MonitorSink {
         self.monitors.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+/// Why a socket could not be asked for its pipes' statistics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PipesStatsError {
+    /// No monitor of the socket asks for [`EventMask::PIPES_STATS`]
+    /// (libzmq's `EINVAL`).
+    NotMonitored,
+    /// The socket has no connections (libzmq's `EAGAIN`).
+    NoPipes,
+}
+
+impl fmt::Display for PipesStatsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotMonitored => "no monitor asks for pipes statistics",
+            Self::NoPipes => "the socket has no connections",
+        })
+    }
+}
+
+impl std::error::Error for PipesStatsError {}
 
 /// The monitored socket and all its connections are gone and every event
 /// is read, so a [`Monitor`] has nothing more to say, as libzmq's
@@ -574,6 +618,20 @@ mod tests {
 
     fn heard(monitor: &mut Monitor) -> Vec<Event> {
         std::iter::from_fn(|| monitor.try_recv().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_sink_knows_whether_a_monitor_still_listening_asks_for_a_kind() {
+        let sink = MonitorSink::default();
+        assert!(!sink.asks(EventMask::PIPES_STATS));
+        let _closes = sink.monitor_of(EventMask::CLOSED);
+        assert!(!sink.asks(EventMask::PIPES_STATS));
+        let stats = sink.monitor_of(EventMask::PIPES_STATS | EventMask::CLOSED);
+        assert!(sink.asks(EventMask::PIPES_STATS));
+        drop(stats);
+        assert!(!sink.asks(EventMask::PIPES_STATS), "its monitor is gone");
+        let _all = sink.monitor();
+        assert!(sink.asks(EventMask::PIPES_STATS), "every kind includes it");
     }
 
     #[test]

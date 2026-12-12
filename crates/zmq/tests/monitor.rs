@@ -686,3 +686,79 @@ fn an_event_a_poll_took_is_received_with_a_descriptor_too() {
     let event = monitor.try_recv().unwrap().expect("readable");
     assert_eq!((event.kind, event.endpoint), (EventKind::Listening, bound));
 }
+
+#[cfg(feature = "draft")]
+mod pipes_stats {
+    use zmq::{EventMask, Hwm, PipesStatsError, Pull, Push};
+
+    use super::*;
+
+    #[test]
+    fn a_monitor_that_is_gone_no_longer_asks_for_pipes_statistics() {
+        let context = Context::new().unwrap();
+        let mut push = context.socket::<Push>().unwrap();
+        let monitor = push.monitor_of(EventMask::PIPES_STATS);
+        assert_eq!(push.monitor_pipes_stats(), Err(PipesStatsError::NoPipes));
+        drop(monitor);
+        assert_eq!(
+            push.monitor_pipes_stats(),
+            Err(PipesStatsError::NotMonitored)
+        );
+    }
+
+    #[test]
+    fn a_monitor_of_every_event_is_told_each_connection_s_queues() {
+        let context = Context::new().unwrap();
+        let options = SocketOptions::new().send_hwm(Hwm::from(4));
+        let mut push = context.socket_with::<Push>(options).unwrap();
+        let mut monitor = push.monitor();
+        let endpoint = push.bind(free_endpoint()).unwrap().to_string();
+        let mut pulls = [(); 2].map(|()| {
+            let mut pull = context.socket::<Pull>().unwrap();
+            pull.connect(&endpoint).unwrap();
+            pull
+        });
+        // Both are up before the first job, so each is sent one.
+        for _ in 0..2 {
+            expect(&mut monitor, |kind| {
+                matches!(kind, EventKind::HandshakeSucceeded)
+            });
+        }
+        for _ in 0..2 {
+            push.send_timeout("job", FIVE).unwrap();
+        }
+        for pull in &mut pulls {
+            pull.recv_timeout(FIVE).unwrap().expect("a job");
+        }
+        push.monitor_pipes_stats().unwrap();
+        for _ in 0..2 {
+            let event = expect(&mut monitor, |kind| {
+                matches!(kind, EventKind::PipesStats { .. })
+            });
+            // Counted from the last low-water mark the reader passed: 0.
+            assert_eq!(
+                event.kind,
+                EventKind::PipesStats {
+                    outbound: 1,
+                    inbound: 0
+                }
+            );
+            assert_eq!(event.local.as_deref(), Some(endpoint.as_str()));
+            assert_eq!(event.endpoint, endpoint);
+        }
+        assert_eq!(monitor.recv_timeout(BRIEFLY).unwrap(), None, "one each");
+    }
+
+    #[test]
+    fn an_inproc_connection_reports_no_pipes_statistics() {
+        let context = Context::new().unwrap();
+        let mut push = context.socket::<Push>().unwrap();
+        push.bind("inproc://monitor-pipes-stats").unwrap();
+        let mut pull = context.socket::<Pull>().unwrap();
+        pull.connect("inproc://monitor-pipes-stats").unwrap();
+        push.send_timeout("job", FIVE).unwrap();
+        let mut monitor = push.monitor_of(EventMask::PIPES_STATS);
+        assert_eq!(push.monitor_pipes_stats(), Ok(()));
+        assert_eq!(monitor.recv_timeout(BRIEFLY).unwrap(), None);
+    }
+}

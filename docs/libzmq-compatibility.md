@@ -262,7 +262,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_proxy`, `zmq_device` | `Proxy::new`, and `Proxy::single` for one socket as both ends | Same; Verified for a REP as both ends (`tests/interop/tests/proxy.rs`, and libzmq's `proxy_single_socket`, ported); Exception (API shape) for a REQ or a REP as one end of two |
 | `zmq_proxy_steerable` | `ProxyControl` | Exception (API shape) |
 | `zmq_socket_monitor`, `zmq_socket_monitor_versioned` (d) | `Socket::monitor`, and `Socket::monitor_of` with a mask | Exception (API shape); see [Monitor events](#monitor-events) |
-| `zmq_socket_monitor_pipes_stats` (d) | | Gap |
+| `zmq_socket_monitor_pipes_stats` (d) | `Socket::monitor_pipes_stats`, with the `draft` feature | Same; Verified for when it is refused, a connection not yet made, and what is counted each way, with and without a high-water mark (`tests/interop/tests/pipes_stats.rs`, and libzmq's `monitor`, ported); Gap: an `inproc` connection reports nothing, where libzmq reports it with no addresses (held by the same test); Exception (API shape): a `PipesStatsError` |
 | `zmq_socket_get_peer_state` (d) | `Socket<Router>::peer_has_room`, with the `draft` feature | Same for whether the peer has room, which is all libzmq reports; Verified, with that a peer is not known until the socket next sends or receives (`tests/interop/tests/router.rs`, and libzmq's `router_mandatory`, ported); Exception (API shape): an `Option<bool>`, and only a ROUTER has the method |
 | `zmq_z85_encode`, `zmq_z85_decode` | `z85::encode`, `z85::decode` | Same; Verified, the refused empty text included (`tests/interop/tests/utilities.rs`) |
 | `zmq_curve_keypair`, `zmq_curve_public` | `Keypair::generate`, `Keypair::from_secret`; a secret key as Z85 is `SecretKey::expose_z85` | Same; Verified, each deriving the public key of the other's secret (`tests/interop/tests/utilities.rs`); Exception for a key of the wrong length |
@@ -289,7 +289,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | The mask of events asked for | `Socket::monitor_of` with an `EventMask`; `Socket::monitor` asks for every event | Same; Verified (`tests/interop/tests/monitor_events.rs`) |
 | An event's endpoint: what was connected to, as written; a listener's; and for an accepted connection the address it was accepted at | `Event::endpoint` | Same; Verified, for a listener on every interface too (`tests/interop/tests/monitor_events.rs`) |
 | An event's local and remote address (d) | `Event::local`, `Event::remote`, on every event | Same; Verified (`tests/interop/tests/monitor_events.rs`) |
-| `PIPES_STATS` (d) | | Gap |
+| `PIPES_STATS` (d) | `EventKind::PipesStats`, asked for with `EventMask::PIPES_STATS`, which `Socket::monitor` includes as libzmq's `ZMQ_EVENT_ALL_V2` does | Same; Verified with `zmq_socket_monitor_pipes_stats`, above |
 | An event's file descriptor or errno | An `io::ErrorKind` for the two failures | N/A |
 
 ## Evidence
@@ -308,10 +308,10 @@ known to fall short of the bar:
   - an option on any socket type but the one named in its row
 - **libzmq's tests, as ported** (`crates/zmq/tests/libzmq/`), read
   against the Reference's on 2026-11-22, `unbind_wildcard` and
-  `ctx_options` on 2026-12-12. Of 83, 49 have every case and
+  `ctx_options` on 2026-12-12. Of 84, 49 have every case and
   assert what libzmq's assert. The others, by what keeps them from it:
   - **Cases left out**, for a Gap, an Exclusion or the API's shape:
-    `poller` (7 of 49), `monitor` (3 of 10),
+    `poller` (7 of 49), `monitor` (6 of 10), `use_fd`,
     `radio_dish` (10 of 16), `ctx_options` (6 of 10), `router_notify`,
     `connect_rid`,
     `router_mandatory`, `security_curve`, `pair_tcp`,

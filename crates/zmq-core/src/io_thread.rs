@@ -520,6 +520,7 @@ impl EventLoop {
             task_waker: Waker::from(waker.clone()),
             waker,
         };
+        session.peer.serve(session.task_waker.clone());
         if let Some(stream) = stream {
             session.engine = Some(self.start_engine(id, stream, &session.config, None)?);
         }
@@ -580,6 +581,13 @@ impl EventLoop {
             return;
         };
         let now = Instant::now();
+        if let Some(outbound) = session.peer.take_stats_asked() {
+            let inbound = session.inbound.backlog();
+            session
+                .config
+                .monitor
+                .emit(session.ends(), EventKind::PipesStats { outbound, inbound });
+        }
         let mut cx = Context::from_waker(&session.task_waker);
         // The socket is gone while it holds none of our pipes. Checked even
         // when closing, as a shutdown may start closing us before the
@@ -989,6 +997,7 @@ impl Session {
         self.inbound = pipes.inbound;
         self.outbound = pipes.outbound;
         self.peer = pipes.peer;
+        self.peer.serve(self.task_waker.clone());
         // The socket greets the new pipes as a new peer.
         self.subscriptions = Topics::default();
         if let Some(immediate) = &mut self.immediate {

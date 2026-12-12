@@ -571,6 +571,27 @@ impl Peers {
         self.listeners.retain(|(made_by, _)| *made_by != endpoint);
     }
 
+    /// Asks for an [`EventKind::PipesStats`](crate::EventKind::PipesStats)
+    /// about each connection, as libzmq's draft
+    /// `zmq_socket_monitor_pipes_stats`. The events come from the I/O
+    /// thread, shortly. Like libzmq's, it asks about the connections
+    /// the socket had taken in when it last sent or received. An
+    /// `inproc` connection has no session to answer and reports
+    /// nothing.
+    pub fn ask_pipes_stats(&mut self) -> Result<(), crate::PipesStatsError> {
+        if !self.config.monitor.asks(crate::EventMask::PIPES_STATS) {
+            return Err(crate::PipesStatsError::NotMonitored);
+        }
+        if self.list.is_empty() {
+            return Err(crate::PipesStatsError::NoPipes);
+        }
+        for peer in self.list.iter_mut() {
+            let outbound = peer.connection.tx.backlog();
+            peer.connection.peer.ask_stats(outbound);
+        }
+        Ok(())
+    }
+
     /// A new monitor of this socket's events, from now on.
     pub fn monitor(&self) -> crate::Monitor {
         self.config.monitor.monitor()
