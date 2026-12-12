@@ -174,7 +174,6 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_TCP_KEEPALIVE`, `_CNT`, `_IDLE`, `_INTVL` | `TcpKeepalive` | Same; Gap: forcing probes off |
 | `ZMQ_IMMEDIATE` | `SocketOptions::immediate`, `set_immediate` | Same; Verified (`tests/interop/tests/options.rs`), and for `connect_peer`'s refusal (`tests/interop/tests/peerchannel.rs`) |
 | `ZMQ_XPUB_VERBOSE`, `ZMQ_XPUB_VERBOSER` | `Verbosity` | Same; Verified (`tests/interop/tests/options.rs`) |
-| `ZMQ_MECHANISM` | | Gap |
 | `ZMQ_PLAIN_SERVER`, `_USERNAME`, `_PASSWORD` | `Security::PlainServer`, `Security::PlainClient` | Same; Verified with either as the server, either binding, every transport (`tests/interop/tests/mechanisms.rs`) |
 | `ZMQ_CURVE_SERVER`, `_PUBLICKEY`, `_SECRETKEY`, `_SERVERKEY` | `Security::curve_server`, `curve_client`, `Keypair` | Same; Verified as PLAIN is (`mechanisms.rs`) |
 | `ZMQ_ZAP_DOMAIN`, `ZMQ_ZAP_ENFORCE_DOMAIN` (d) | `SocketOptions::zap_domain`, `zap_enforce_domain`, `set_zap_domain`, `set_zap_enforce_domain`; a `ZapDomain` holds at most 255 octets, as the option does | Same; Verified for when each mechanism asks, and what becomes of a client with no handler bound (`tests/interop/tests/zap_handler.rs`) |
@@ -209,7 +208,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE` (d) | `set_verbose_unsubscribe` | Same; Verified for what is sent (`tests/interop/tests/options.rs`) |
 | `ZMQ_TOPICS_COUNT` (d) | `topics_count` | Same |
 | Setting an option back to its default (`-1`, `0`, an empty string) | Not possible for the maximum message size, heartbeat, keepalive, device and SOCKS proxy setters | Gap |
-| `zmq_getsockopt` of a value the application set | | N/A |
+| `zmq_getsockopt` of a value the application set, `ZMQ_MECHANISM` among them | The application has the value: `Security` names the mechanism | N/A |
 
 ## Context options
 
