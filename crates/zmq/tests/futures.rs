@@ -368,6 +368,28 @@ mod draft {
     }
 
     #[test]
+    fn a_radio_that_may_not_drop_wakes_when_its_dish_has_room() {
+        let news = Group::new("news").unwrap();
+        let context = Context::new().unwrap();
+        let mut radio = context.socket_with::<Radio>(tiny()).unwrap();
+        radio.bind("inproc://radio-all").unwrap();
+        let mut dish = context.socket_with::<Dish>(tiny()).unwrap();
+        dish.connect("inproc://radio-all").unwrap();
+        assert!(dish.join(&news));
+        assert_eq!(run(radio.send_all_async(&news, "first")), Ok(1));
+        while radio.try_send_all(&news, "fill").is_ok() {}
+
+        let task = Task::new();
+        let mut sending = pin!(radio.send_all_async(&news, "last"));
+        assert!(task.poll(sending.as_mut()).is_pending());
+        assert_eq!(
+            dish.try_recv().unwrap(),
+            Some((news.clone(), Frame::from("first")))
+        );
+        assert_eq!(task.resume(sending), Ok(1));
+    }
+
+    #[test]
     fn a_client_and_a_server_talk() {
         let context = Context::new().unwrap();
         let mut server = context.socket_with::<Server>(tiny()).unwrap();

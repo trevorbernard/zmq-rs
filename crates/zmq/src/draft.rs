@@ -13,7 +13,8 @@ use zmtp::{Frame, Group, Message};
 
 use crate::socket::routed;
 use crate::socket::{
-    DealerRouting, Receives, Routing, SocketType, WaitsForRoom, noop, poll_load_balanced, sealed,
+    DealerRouting, Receives, Routing, SocketType, WaitsForRoom, noop, poll_load_balanced, ready,
+    sealed, unsent,
 };
 use crate::{Socket, Terminated, ToEndpoint, TrySendError, wait};
 
@@ -88,6 +89,74 @@ impl Socket<Radio> {
         let mut cx = noop();
         let (peers, radio) = self.parts_accepting(&mut cx);
         Ok(radio.send(peers, group, body.into()))
+    }
+}
+
+impl Socket<Radio> {
+    /// Sends `body` to every dish in `group` if all of them have room,
+    /// otherwise hands it back, as libzmq's `ZMQ_XPUB_NODROP` on a RADIO.
+    /// Returns how many dishes it was queued for.
+    pub fn try_send_all(
+        &mut self,
+        group: &Group,
+        body: impl Into<Frame>,
+    ) -> Result<usize, TrySendError<Frame>> {
+        let mut slot = Some(body.into());
+        let sent = match self.alive() {
+            Ok(()) => ready(self.poll_send_all(group, &mut slot, &mut noop())).map(Ok),
+            Err(terminated) => Some(Err(terminated)),
+        };
+        unsent(sent, &mut slot)
+    }
+
+    /// Sends `body` to every dish in `group`, blocking until all of them
+    /// have room, as libzmq's `ZMQ_XPUB_NODROP` on a RADIO. Returns how
+    /// many dishes it was queued for.
+    pub fn send_all(&mut self, group: &Group, body: impl Into<Frame>) -> Result<usize, Terminated> {
+        let mut slot = Some(body.into());
+        wait::block_on(|cx| {
+            self.poll_alive(cx, |socket, cx| socket.poll_send_all(group, &mut slot, cx))
+        })
+    }
+
+    /// Sends `body` to every dish in `group`, blocking for at most
+    /// `timeout` until all of them have room. Returns how many dishes it
+    /// was queued for, or hands it back if one still has no room.
+    pub fn send_all_timeout(
+        &mut self,
+        group: &Group,
+        body: impl Into<Frame>,
+        timeout: Duration,
+    ) -> Result<usize, TrySendError<Frame>> {
+        let mut slot = Some(body.into());
+        let sent = wait::block_on_until(wait::deadline(timeout), |cx| {
+            self.poll_alive(cx, |socket, cx| socket.poll_send_all(group, &mut slot, cx))
+        });
+        unsent(sent, &mut slot)
+    }
+
+    /// Sends `body` to every dish in `group`, waiting until all of them
+    /// have room. Returns how many dishes it was queued for.
+    pub async fn send_all_async(
+        &mut self,
+        group: &Group,
+        body: impl Into<Frame>,
+    ) -> Result<usize, Terminated> {
+        let mut slot = Some(body.into());
+        future::poll_fn(|cx| {
+            self.poll_alive(cx, |socket, cx| socket.poll_send_all(group, &mut slot, cx))
+        })
+        .await
+    }
+
+    fn poll_send_all(
+        &mut self,
+        group: &Group,
+        slot: &mut Option<Frame>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<usize> {
+        let (peers, radio) = self.parts_accepting(cx);
+        radio.poll_send_all(peers, group, slot, cx)
     }
 }
 

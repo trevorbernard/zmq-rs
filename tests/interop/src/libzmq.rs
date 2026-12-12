@@ -68,6 +68,8 @@ pub mod option {
     pub const IPV6: i32 = 42;
     pub const XPUB_VERBOSE: i32 = 40;
     pub const REQ_CORRELATE: i32 = 52;
+    pub const SNDTIMEO: i32 = 28;
+    pub const XPUB_NODROP: i32 = 69;
     pub const REQ_RELAXED: i32 = 53;
     pub const CONFLATE: i32 = 54;
     pub const CONNECT_ROUTING_ID: i32 = 61;

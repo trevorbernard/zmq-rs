@@ -71,6 +71,42 @@ impl Radio {
     /// how many peers it went to.
     pub fn send(&mut self, peers: &mut PeerList, group: &Group, body: Frame) -> usize {
         self.sync(peers);
+        self.send_to_members(peers, group, body)
+    }
+
+    /// Sends `body` to every peer that joined `group` once all of them
+    /// have room, as libzmq's `ZMQ_XPUB_NODROP` does on a RADIO, returning
+    /// how many it went to. Until then `Pending`, with `cx` registered.
+    pub fn poll_send_all(
+        &mut self,
+        peers: &mut PeerList,
+        group: &Group,
+        slot: &mut Option<Frame>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<usize> {
+        self.sync(peers);
+        let full = self.members.get(group).is_some_and(|members| {
+            let mut full = false;
+            for &key in members {
+                // Each is asked, so that each wakes the sender.
+                full |= peers
+                    .get_mut(key)
+                    .is_some_and(|peer| peer.poll_ready(cx).is_pending());
+            }
+            full
+        });
+        if full {
+            return Poll::Pending;
+        }
+        let Some(body) = slot.take() else {
+            return Poll::Ready(0);
+        };
+        // Reading joins again could add a peer whose queue is full, which
+        // would then miss the message.
+        Poll::Ready(self.send_to_members(peers, group, body))
+    }
+
+    fn send_to_members(&mut self, peers: &mut PeerList, group: &Group, body: Frame) -> usize {
         let Some(members) = self.members.get(group) else {
             return 0;
         };

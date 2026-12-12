@@ -807,6 +807,9 @@ impl SocketType for Router {
 pub struct Socket<T: SocketType> {
     peers: Peers,
     routing: T::Routing,
+    /// Where its last bind or connect went, as libzmq's
+    /// `ZMQ_LAST_ENDPOINT`.
+    last_endpoint: Option<String>,
     /// Where it is bound, as `bind` reported it, for `unbind`.
     bound: Vec<(Endpoint, EndpointId)>,
     /// What it connected to, as written and as parsed, for `disconnect`.
@@ -888,6 +891,7 @@ impl<T: SocketType> Socket<T> {
         Self {
             peers: Peers::new(context, config),
             routing: T::routing(),
+            last_endpoint: None,
             bound: Vec::new(),
             connected: Vec::new(),
             pending: None,
@@ -1207,6 +1211,7 @@ impl<T: SocketType> Socket<T> {
         }
         .map_err(Error::Io)?;
         self.bound.push((bound.clone(), id));
+        self.last_endpoint = Some(bound.to_string());
         // Connections already waiting for an inproc name join now, as
         // libzmq attaches them in the bind, so a SUB subscribes on them at
         // once rather than when next used.
@@ -1273,6 +1278,16 @@ impl<T: SocketType> Socket<T> {
         self.connect_key(&endpoint.written()).map(drop)
     }
 
+    /// Where the last bind or connect went, as libzmq's
+    /// `ZMQ_LAST_ENDPOINT`: what [`bind`](Self::bind) returned, or what
+    /// [`connect`](Self::connect) was given, as it was written. `None`
+    /// until there is one. A connect that did nothing, to an endpoint
+    /// the socket holds, leaves it as it was.
+    #[must_use]
+    pub fn last_endpoint(&self) -> Option<&str> {
+        self.last_endpoint.as_deref()
+    }
+
     /// Whether [`SocketOptions::immediate`] is set for connects made now.
     #[cfg(feature = "draft")]
     pub(crate) fn is_immediate(&mut self) -> bool {
@@ -1337,6 +1352,7 @@ impl<T: SocketType> Socket<T> {
             }
         };
         self.connected.push((endpoint.to_owned(), target, id));
+        self.last_endpoint = Some(endpoint.to_owned());
         self.routing.connected(self.peers.list_mut());
         Ok(key)
     }
@@ -1743,6 +1759,15 @@ impl Socket<Sub> {
     }
 }
 
+impl Socket<Pub> {
+    /// What each peer connected or accepted from now on is sent first, as
+    /// libzmq's `ZMQ_XPUB_WELCOME_MSG`, which its PUB takes too. A SUB
+    /// receives it only if subscribed to it. None by default.
+    pub fn set_welcome(&mut self, welcome: Option<Message>) {
+        self.peers.set_greeting(welcome);
+    }
+}
+
 impl Socket<XPub> {
     /// Which subscriptions and cancels [`recv`](Self::recv) reports, as
     /// libzmq's `ZMQ_XPUB_VERBOSE` and `ZMQ_XPUB_VERBOSER`. By default only
@@ -2075,6 +2100,16 @@ impl Socket<Dealer> {
 }
 
 impl Socket<Req> {
+    /// Whether each connection made from now on first sends an empty
+    /// message, so that a ROUTER peer learns this socket's routing id
+    /// before any request, as libzmq's `ZMQ_PROBE_ROUTER`. Off by
+    /// default. A REP peer takes it for a request it cannot read, and
+    /// drops it.
+    pub fn set_probe(&mut self, on: bool) {
+        self.peers
+            .set_greeting(on.then(|| Message::new(zmtp::Frame::new())));
+    }
+
     /// Tags requests with an id so that a reply to an abandoned request,
     /// such as a dropped [`request_async`](Self::request_async) future or
     /// one that another `send` followed, is
@@ -2677,7 +2712,7 @@ pub(crate) fn noop() -> TaskContext<'static> {
     zmq_core::noop_context()
 }
 
-fn ready<T>(poll: Poll<T>) -> Option<T> {
+pub(crate) fn ready<T>(poll: Poll<T>) -> Option<T> {
     match poll {
         Poll::Ready(value) => Some(value),
         Poll::Pending => None,

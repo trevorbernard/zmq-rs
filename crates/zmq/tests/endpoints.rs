@@ -309,3 +309,28 @@ fn what_bind_returns_can_be_connected_to_and_unbound() {
         pull.unbind(bound).unwrap();
     }
 }
+
+#[test]
+fn a_socket_tells_where_it_last_went() {
+    let context = Context::new().unwrap();
+    let mut push = context.socket::<Push>().unwrap();
+    assert_eq!(push.last_endpoint(), None);
+
+    let bound = push.bind("tcp://127.0.0.1:*").unwrap().to_string();
+    assert_eq!(push.last_endpoint(), Some(bound.as_str()));
+
+    // As written, not as resolved.
+    let written = format!("tcp://localhost:{}", free_port().port());
+    push.connect(written.as_str()).unwrap();
+    assert_eq!(push.last_endpoint(), Some(written.as_str()));
+
+    assert!(push.connect("tcp://no-port").is_err());
+    assert_eq!(
+        push.last_endpoint(),
+        Some(written.as_str()),
+        "it went nowhere"
+    );
+
+    push.bind("inproc://last").unwrap();
+    assert_eq!(push.last_endpoint(), Some("inproc://last"));
+}

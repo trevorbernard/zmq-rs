@@ -220,6 +220,33 @@ fn a_probing_dealer_greets_its_router_so_the_router_learns_its_id() {
 }
 
 #[test]
+fn a_probing_req_greets_its_router_before_any_request() {
+    let context = Context::new().unwrap();
+    let mut router = context.socket::<Router>().unwrap();
+    router.bind("inproc://req-probe").unwrap();
+    let mut req = context.socket_with::<zmq::Req>(named("asker")).unwrap();
+    req.set_probe(true);
+    req.connect("inproc://req-probe").unwrap();
+    let (probe, mut router) = within(FIVE, move || (router.recv().unwrap(), router));
+    assert_eq!(probe, (id("asker"), Message::new(Frame::new())));
+
+    // The probe is not a request: the REQ still sends one and takes
+    // its reply.
+    let asking = thread::spawn(move || req.request("ping").unwrap());
+    let mut ping = Message::new(Frame::new());
+    ping.push(Frame::from("ping"));
+    let (asked, mut router) = within(FIVE, move || (router.recv().unwrap(), router));
+    assert_eq!(asked, (id("asker"), ping));
+    let mut pong = Message::new(Frame::new());
+    pong.push(Frame::from("pong"));
+    router.send(&id("asker"), pong).unwrap();
+    assert_eq!(
+        within(FIVE, move || asking.join().unwrap()),
+        Message::from("pong")
+    );
+}
+
+#[test]
 fn a_router_probes_the_peers_it_connects_to() {
     let context = Context::new().unwrap();
     let mut listener = context.socket_with::<Router>(named("listener")).unwrap();

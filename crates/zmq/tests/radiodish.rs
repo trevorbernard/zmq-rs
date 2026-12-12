@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use zmq::{Context, Dish, Frame, Group, Hwm, Radio, SocketOptions};
+use zmq::{Context, Dish, Frame, Group, Hwm, Radio, Socket, SocketOptions, TrySendError};
 use zmq_test_ports::free_endpoint;
 
 const FIVE: Duration = Duration::from_secs(5);
@@ -25,6 +25,22 @@ fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'st
 
 fn group(name: &'static str) -> Group {
     Group::new(name).unwrap()
+}
+
+/// A RADIO bound to `name` and a DISH in group `g` connected to it, each
+/// queueing at most one message.
+fn radio_and_slow_dish(context: &Context, name: &'static str) -> (Socket<Radio>, Socket<Dish>) {
+    let one = Hwm::from(1);
+    let mut radio = context
+        .socket_with::<Radio>(SocketOptions::new().send_hwm(one))
+        .unwrap();
+    radio.bind(name).unwrap();
+    let mut dish = context
+        .socket_with::<Dish>(SocketOptions::new().recv_hwm(one))
+        .unwrap();
+    dish.join(&group("g"));
+    dish.connect(name).unwrap();
+    (radio, dish)
 }
 
 #[test]
@@ -123,6 +139,58 @@ fn a_radio_drops_for_a_slow_dish_instead_of_blocking() {
         .map(|i| radio.send(&group("g"), format!("{i}")).unwrap())
         .collect();
     assert_eq!(sent, [1, 1, 0, 0]);
+}
+
+#[test]
+fn a_radio_that_may_not_drop_hands_back_what_a_dish_has_no_room_for() {
+    let context = Context::new().unwrap();
+    let (mut radio, mut dish) = radio_and_slow_dish(&context, "inproc://no-drop");
+    let g = group("g");
+    assert_eq!(radio.try_send_all(&g, "0"), Ok(1));
+    assert_eq!(radio.try_send_all(&g, "1"), Ok(1));
+    let kept = || Frame::from("2");
+    assert_eq!(
+        radio.try_send_all(&g, kept()),
+        Err(TrySendError::Full(kept()))
+    );
+    assert_eq!(
+        radio.send_all_timeout(&g, kept(), Duration::from_millis(50)),
+        Err(TrySendError::Full(kept()))
+    );
+    // Only the group's dishes are waited for.
+    assert_eq!(radio.try_send_all(&group("nobody"), "x"), Ok(0));
+
+    // Nothing was dropped to make room, and nothing is sent twice.
+    assert_eq!(
+        dish.try_recv().unwrap(),
+        Some((g.clone(), Frame::from("0")))
+    );
+    let sent = {
+        let g = g.clone();
+        within(FIVE, move || {
+            radio.send_all(&g, kept()).map(|sent| (sent, radio))
+        })
+    };
+    let (sent, _radio) = sent.unwrap();
+    assert_eq!(sent, 1);
+    let rest = within(FIVE, move || [dish.recv().unwrap(), dish.recv().unwrap()]);
+    assert_eq!(rest, [(g.clone(), Frame::from("1")), (g, Frame::from("2"))]);
+}
+
+#[test]
+fn a_radio_that_may_not_drop_waits_for_its_dish_to_have_room() {
+    let context = Context::new().unwrap();
+    let (mut radio, mut dish) = radio_and_slow_dish(&context, "inproc://no-drop-waits");
+    let g = group("g");
+    while radio.try_send_all(&g, "fill").is_ok() {}
+    let sender = {
+        let g = g.clone();
+        thread::spawn(move || radio.send_all(&g, "last"))
+    };
+    thread::sleep(Duration::from_millis(100));
+    assert!(!sender.is_finished(), "sent with no room");
+    assert_eq!(dish.recv().unwrap(), (g, Frame::from("fill")));
+    assert_eq!(within(FIVE, move || sender.join().unwrap()), Ok(1));
 }
 
 #[test]

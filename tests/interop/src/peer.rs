@@ -293,6 +293,13 @@ impl Peer {
         })
     }
 
+    /// How long a receive waits before it fails.
+    pub fn set_read_timeout(&mut self, timeout: Duration) {
+        self.stream
+            .set_read_timeout(Some(timeout))
+            .expect("a timeout that is not zero");
+    }
+
     /// Sends a message.
     pub fn send(&mut self, message: &Message) -> io::Result<()> {
         let mut out = Vec::new();

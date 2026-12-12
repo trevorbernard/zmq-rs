@@ -180,7 +180,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_MULTICAST_HOPS`, `ZMQ_MULTICAST_LOOP` (d) | | Gap, with UDP |
 | `ZMQ_RCVTIMEO`, `ZMQ_SNDTIMEO` | Per call | Exception (API shape) |
 | `ZMQ_IPV6`, `ZMQ_IPV4ONLY` | `ipv6`, `set_ipv6`; `ZMQ_IPV4ONLY` is its inverse | Same; Verified, as for `tcp://` above, and for binds made after it is set (`tests/interop/tests/ipv6.rs`) |
-| `ZMQ_LAST_ENDPOINT` | The `Endpoint` that `bind` returns; nothing after a connect | Same; Gap after a connect |
+| `ZMQ_LAST_ENDPOINT` | The `Endpoint` that `bind` returns; `Socket::last_endpoint` after a bind or a connect | Same; Verified after a connect, which leaves the endpoint as it was written over TCP (an address, a name, a source), IPC and `inproc`, and after a connect that did nothing (`tests/interop/tests/more_sockets.rs`) |
 | `ZMQ_ROUTER_MANDATORY` | Always on | Exception (API shape) |
 | `ZMQ_TCP_KEEPALIVE`, `_CNT`, `_IDLE`, `_INTVL` | `TcpKeepalive` | Same; Verified on Linux that probes are on with it and left alone without (`tests/interop/tests/option_reset.rs`). N/A: forcing probes off (`0`), as a socket either library makes has them off until asked |
 | `ZMQ_IMMEDIATE` | `SocketOptions::immediate`, `set_immediate` | Same; Verified (`tests/interop/tests/options.rs`), and for `connect_peer`'s refusal (`tests/interop/tests/peerchannel.rs`) |
@@ -188,7 +188,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_PLAIN_SERVER`, `_USERNAME`, `_PASSWORD` | `Security::PlainServer`, `Security::PlainClient` | Same; Verified with either as the server, either binding, every transport (`tests/interop/tests/mechanisms.rs`) |
 | `ZMQ_CURVE_SERVER`, `_PUBLICKEY`, `_SECRETKEY`, `_SERVERKEY` | `Security::curve_server`, `curve_client`, `Keypair` | Same; Verified as PLAIN is (`mechanisms.rs`) |
 | `ZMQ_ZAP_DOMAIN`, `ZMQ_ZAP_ENFORCE_DOMAIN` (d) | `SocketOptions::zap_domain`, `zap_enforce_domain`, `set_zap_domain`, `set_zap_enforce_domain`; a `ZapDomain` holds at most 255 octets, as the option does | Same; Verified for when each mechanism asks, and what becomes of a client with no handler bound (`tests/interop/tests/zap_handler.rs`) |
-| `ZMQ_PROBE_ROUTER` | `set_probe` on DEALER and ROUTER | Same; Gap on REQ |
+| `ZMQ_PROBE_ROUTER` | `set_probe` on DEALER, ROUTER and REQ | Same; Verified on REQ for what a ROUTER is sent first and that a REP takes it for no request (`tests/interop/tests/more_sockets.rs`) |
 | `ZMQ_REQ_CORRELATE` | `set_correlation` | Same; Verified for what is sent and which reply is taken (`tests/interop/tests/options.rs`) |
 | `ZMQ_REQ_RELAXED` | Always | Exception; Verified against libzmq's REQ with it set, for when the socket is readable and writable, which reply it takes, and that a send refused for want of room abandons the request before it (`tests/interop/tests/req_poll.rs`) |
 | `ZMQ_CONFLATE` | `set_conflate` | Same; Verified on a PULL (`tests/interop/tests/options.rs`). Exception: subscriptions |
@@ -197,9 +197,9 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_CONNECT_ROUTING_ID` (`ZMQ_CONNECT_RID`) | `connect_with_routing_id` | Same; Verified (`tests/interop/tests/options.rs`) |
 | `ZMQ_HANDSHAKE_IVL` | `handshake_timeout` | Same |
 | `ZMQ_SOCKS_PROXY`, `ZMQ_SOCKS_USERNAME` (d), `ZMQ_SOCKS_PASSWORD` (d) | `SocksProxy` | Same; Verified without a user name: a proxy is sent the same octets for an address, a name and an IPv6 address (`tests/interop/tests/options.rs`) |
-| `ZMQ_XPUB_NODROP` | `send_all` | Exception (API shape); Gap on RADIO |
+| `ZMQ_XPUB_NODROP` | `send_all` on PUB, XPUB and RADIO | Exception (API shape); Verified on RADIO that a send a dish has no room for is refused (`tests/interop/tests/more_sockets.rs`) |
 | `ZMQ_XPUB_MANUAL`, `ZMQ_XPUB_MANUAL_LAST_VALUE` (d) | `ManualXPub` | Exception (API shape) |
-| `ZMQ_XPUB_WELCOME_MSG` | `set_welcome` on XPUB | Same; Gap on PUB |
+| `ZMQ_XPUB_WELCOME_MSG` | `set_welcome` on XPUB and PUB | Same; Verified on PUB (`tests/interop/tests/more_sockets.rs`) |
 | `ZMQ_INVERT_MATCHING` | `set_invert_matching` | Same; Verified (`tests/interop/tests/options.rs`) |
 | `ZMQ_HEARTBEAT_IVL`, `ZMQ_HEARTBEAT_TIMEOUT` | `Heartbeat` | Same; Verified for 0 (`tests/interop/tests/heartbeat.rs`), and for which older peers are sent a PING: a ZMTP 3.0 one, whose application is handed it as a message, and no ZMTP 1.0 or 2.0 one (`tests/interop/tests/legacy_peers.rs`) |
 | `ZMQ_HEARTBEAT_TTL` | `Heartbeat::ttl`, a `Ttl` | Same; Verified (`tests/interop/tests/heartbeat.rs`) |

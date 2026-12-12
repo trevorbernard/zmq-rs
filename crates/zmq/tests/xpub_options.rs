@@ -53,6 +53,28 @@ fn subscriber(context: &Context, endpoint: &str, topic: &str) -> zmq::Socket<Sub
 }
 
 #[test]
+fn a_pub_welcomes_each_new_subscriber() {
+    let context = Context::new().unwrap();
+    let mut publisher = context.socket::<Pub>().unwrap();
+    publisher.set_welcome(Some(Message::from("WELCOME")));
+    publisher.bind("inproc://pub-welcome").unwrap();
+    let mut sub = subscriber(&context, "inproc://pub-welcome", "WELCOME");
+    let (done, welcomed) = mpsc::channel();
+    thread::spawn(move || done.send(sub.recv().unwrap()));
+    let started = Instant::now();
+    let welcome = loop {
+        assert!(started.elapsed() < FIVE, "never welcomed");
+        // The PUB greets peers as it takes them in.
+        publisher.send("unasked").unwrap();
+        if let Ok(welcome) = welcomed.try_recv() {
+            break welcome;
+        }
+        thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(welcome, Message::from("WELCOME"));
+}
+
+#[test]
 fn an_xpub_welcomes_each_new_subscriber() {
     let context = Context::new().unwrap();
     let mut xpub = context.socket::<XPub>().unwrap();
