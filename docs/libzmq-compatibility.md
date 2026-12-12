@@ -98,6 +98,7 @@ Divergences that stand.
 | `zmq_ctx_term` blocks until every socket is closed; `zmq_ctx_shutdown` only unblocks | The context ends when its last handle and socket are dropped; `Context::shutdown(timeout)` does both with a deadline |
 | `zmq_proxy_steerable` takes a control socket | `ProxyControl` handle, with the same four commands |
 | `zmq_proxy` takes one socket as both ends | `Proxy::single` |
+| `ZMQ_USE_FD` names a descriptor for the next bind to use, whose endpoint says which transport | `bind_tcp_listener` and `bind_unix_listener` take the listener, and the socket owns it |
 | `zmq_proxy` takes a REQ or a REP as one end of two; from a REP it forwards the request and never returns the reply (`tests/interop/tests/proxy.rs`) | Does not compile: a REP can only be both ends |
 | `zmq_socket_monitor` gives an `inproc` endpoint | `Monitor` handle, polled with sockets by `Monitor::readable` and waited on by `Monitor::fd`; its `try_recv` is the look that `ZMQ_EVENTS` is |
 | `zmq_poller_*` registers sockets with a poller, and waiting on none without a timeout fails with `EFAULT` | `zmq::poll` over a `Vec` of items made for each wait; an empty `Vec` panics, and an empty array does not compile |
@@ -152,7 +153,7 @@ Divergences that stand.
 | `inproc://`, connect before bind, between any two socket types | The same | Same; Verified for mismatched types (`inproc_connect::multiple_threads`, ported) |
 | `udp://` for RADIO, DISH and DGRAM: unicast, multicast, broadcast | | Gap |
 | `pgm://`, `epgm://`, `norm://`, `ws://`, `wss://`, `tipc://`, `vmci://` | | Exclusion |
-| `ZMQ_USE_FD`: a listener or connection from a file descriptor the application supplies | | Gap |
+| `ZMQ_USE_FD`: a bind uses a listener the application made | `Socket::bind_tcp_listener`, `bind_unix_listener` | Exception (API shape); Verified for where it says it is bound, that peers reach it, that unbinding closes it and that an IPC listener's file is left (`tests/interop/tests/use_fd.rs`, and libzmq's `use_fd`, ported) |
 
 Platforms: CI runs the tests on Linux and, since 2026-11-23, on macOS.
 Windows is an Exclusion. The others libzmq supports have not been judged.
@@ -208,7 +209,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_CONNECT_TIMEOUT` | `connect_timeout`, `set_connect_timeout` | Same; Verified, and that a connect to a SOCKS proxy is not timed (`tests/interop/tests/tcp_options.rs`) |
 | `ZMQ_TCP_MAXRT` | `tcp_max_retransmit`, `set_tcp_max_retransmit`: Linux's `TCP_USER_TIMEOUT`, set once connected | Same |
 | `ZMQ_THREAD_SAFE` | | N/A |
-| `ZMQ_USE_FD` | | Gap |
+| `ZMQ_USE_FD` | `bind_tcp_listener`, `bind_unix_listener`, which take the listener itself | Exception (API shape) |
 | `ZMQ_BINDTODEVICE` | `bind_to_device` | Same |
 | `ZMQ_METADATA` (d) | `add_metadata` | Same; Verified for the order announced (`tests/interop/tests/metadata.rs`) |
 | `ZMQ_ROUTER_NOTIFY` (d) | `set_notify` | Same; Verified (`tests/interop/tests/options.rs`) |

@@ -463,6 +463,36 @@ impl std::error::Error for Error {
     }
 }
 
+/// Where a Unix `listener` the application made is bound: a path, or on
+/// Linux a name in the abstract namespace.
+#[cfg(unix)]
+pub(crate) fn of_unix_listener(
+    listener: &std::os::unix::net::UnixListener,
+) -> std::io::Result<Endpoint> {
+    let addr = listener.local_addr()?;
+    if let Some(path) = addr.as_pathname() {
+        return Ok(Endpoint::Ipc(path.to_owned()));
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        #[cfg(target_os = "android")]
+        use std::os::android::net::SocketAddrExt as _;
+        #[cfg(target_os = "linux")]
+        use std::os::linux::net::SocketAddrExt as _;
+
+        if let Some(name) = addr
+            .as_abstract_name()
+            .and_then(|name| std::str::from_utf8(name).ok())
+        {
+            return Ok(Endpoint::IpcAbstract(name.to_owned()));
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "a Unix listener bound to no name",
+    ))
+}
+
 #[cfg(test)]
 mod properties;
 

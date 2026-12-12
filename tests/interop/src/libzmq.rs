@@ -74,6 +74,7 @@ pub mod option {
     pub const CONFLATE: i32 = 54;
     pub const CONNECT_ROUTING_ID: i32 = 61;
     pub const SOCKS_PROXY: i32 = 68;
+    pub const USE_FD: i32 = 89;
     pub const CONNECT_TIMEOUT: i32 = 79;
     pub const TCP_MAXRT: i32 = 80;
     pub const INVERT_MATCHING: i32 = 74;

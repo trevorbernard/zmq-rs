@@ -23,7 +23,7 @@ comment names it and why: a copy of another test's body tells nothing.
 
 ## Not ported
 
-Of 139 tests, 83 are ported and these 56 are left out. Some of the
+Of 139 tests, 85 are ported and these 54 are left out. Some of the
 ported ones lack cases, for the same reasons: `poller`, `monitor`,
 `radio_dish` and `ctx_options`.
 
@@ -33,15 +33,14 @@ ported ones lack cases, for the same reasons: `poller`, `monitor`,
 |---|---|
 | UDP | `dgram` |
 | `zmq_ppoll` | `zmq_ppoll_fd`, `zmq_ppoll_signals` |
-| `USE_FD`, `SRCFD` | `use_fd`, `srcfd` |
-| A limit on a context's sockets | `many_sockets`, `system` |
-| `SNDBUF`, `RCVBUF`, `PRIORITY` | `setsockopt` |
 | Draft sockets used from several threads | `thread_safe` |
-| `zmq_has`, `zmq_version` | `capabilities`, `ancillaries` |
 
-**Portable, and not ported yet:** `issue_566` and `sodium`. `fork` and
-`ctx_destroy` are covered by tests of our own, `crates/zmq/tests/fork.rs`
-and `terminated.rs`, not by ports.
+**Portable, and not ported yet:** `issue_566`, `sodium`, and five whose
+features zmq-rs has since gained: `many_sockets`, `system`, `setsockopt`,
+`capabilities` and `ancillaries`. `srcfd` asks the system about a raw
+descriptor, which needs `unsafe`; `tests/interop/tests/metadata.rs`
+covers it. `fork` and `ctx_destroy` are covered by tests of our own,
+`crates/zmq/tests/fork.rs` and `terminated.rs`, not by ports.
 
 **Exclusions**, not planned unless someone asks for them:
 

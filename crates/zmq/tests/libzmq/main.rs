@@ -71,6 +71,7 @@ mod sub_forward;
 mod term_endpoint;
 mod timeo;
 mod unbind_wildcard;
+mod use_fd;
 mod xpub_manual;
 mod xpub_manual_last_value;
 mod xpub_nodrop;

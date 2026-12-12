@@ -1288,6 +1288,68 @@ impl<T: SocketType> Socket<T> {
         self.last_endpoint.as_deref()
     }
 
+    /// Accepts peers on a TCP listener the application made, as libzmq's
+    /// `ZMQ_USE_FD` gives a bind a descriptor to use: one a service
+    /// manager hands over, as systemd's socket activation does, or one
+    /// that needs options set before it is bound. It is used as it is:
+    /// the options a [`bind`](Self::bind) applies to its listener, such
+    /// as the backlog, are the application's to have set. Returns where
+    /// it is bound, as `bind` does. The listener is closed when that is
+    /// [unbound](Self::unbind) or the socket dropped.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    /// let context = zmq::Context::new()?;
+    /// let mut pull = context.socket::<zmq::Pull>()?;
+    /// let bound = pull.bind_tcp_listener(listener)?;
+    /// let mut push = context.socket::<zmq::Push>()?;
+    /// push.connect(bound)?;
+    /// push.send("job")?;
+    /// assert_eq!(pull.recv()?, zmq::Message::from("job"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn bind_tcp_listener(
+        &mut self,
+        listener: std::net::TcpListener,
+    ) -> Result<Endpoint, Error> {
+        self.alive()?;
+        if !self.peers.has_io_threads() {
+            return Err(Error::NoIoThread);
+        }
+        let (id, addr) = self.peers.listen_on(listener).map_err(Error::Io)?;
+        Ok(self.bound_at(Endpoint::Tcp(addr), id))
+    }
+
+    /// As [`bind_tcp_listener`](Self::bind_tcp_listener) for a Unix
+    /// domain socket, over `ipc`. Its file is not removed when the
+    /// listener closes: libzmq leaves that to whoever made it. Fails
+    /// with `InvalidInput` if the listener is bound to no name.
+    #[cfg(unix)]
+    pub fn bind_unix_listener(
+        &mut self,
+        listener: std::os::unix::net::UnixListener,
+    ) -> Result<Endpoint, Error> {
+        self.alive()?;
+        if !self.peers.has_io_threads() {
+            return Err(Error::NoIoThread);
+        }
+        let bound = endpoint::of_unix_listener(&listener).map_err(Error::Io)?;
+        let id = self
+            .peers
+            .listen_on_ipc(listener, bound.to_string())
+            .map_err(Error::Io)?;
+        Ok(self.bound_at(bound, id))
+    }
+
+    /// Records a listener the socket now has.
+    fn bound_at(&mut self, bound: Endpoint, id: EndpointId) -> Endpoint {
+        self.bound.push((bound.clone(), id));
+        self.last_endpoint = Some(bound.to_string());
+        bound
+    }
+
     /// Whether [`SocketOptions::immediate`] is set for connects made now.
     #[cfg(feature = "draft")]
     pub(crate) fn is_immediate(&mut self) -> bool {

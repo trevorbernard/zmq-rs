@@ -18,7 +18,7 @@ use zmq_pipe::{Hwm, ReaderGone, TryRecvError, TrySendError};
 use zmtp::Message;
 
 use crate::context::AcceptQueue;
-use crate::transport::Address;
+use crate::transport::{Address, StreamListener};
 use crate::{Connection, ConnectionConfig, Context};
 
 /// A stable name for a peer within one socket. Keys only grow, so peers
@@ -451,6 +451,40 @@ impl Peers {
         let listener = self.context.bind_or(addr, ipv4, self.config.clone())?;
         let local = listener.local_addr();
         Ok((self.listen(listener.into_queue()), local))
+    }
+
+    /// Accepts peers on a TCP `listener` the application bound and set
+    /// listening, as libzmq does with `ZMQ_USE_FD`. Returns where it is
+    /// bound.
+    pub fn listen_on(
+        &mut self,
+        listener: std::net::TcpListener,
+    ) -> io::Result<(EndpointId, SocketAddr)> {
+        listener.set_nonblocking(true)?;
+        let local = listener.local_addr()?;
+        let queue = self.context.adopt(
+            StreamListener::Tcp(mio::net::TcpListener::from_std(listener)),
+            format!("tcp://{local}"),
+            self.config.clone(),
+        );
+        Ok((self.listen(queue), local))
+    }
+
+    /// As [`listen_on`](Self::listen_on) for a Unix domain socket, which
+    /// is reported as bound at `endpoint`.
+    #[cfg(unix)]
+    pub fn listen_on_ipc(
+        &mut self,
+        listener: std::os::unix::net::UnixListener,
+        endpoint: String,
+    ) -> io::Result<EndpointId> {
+        listener.set_nonblocking(true)?;
+        let queue = self.context.adopt(
+            StreamListener::Unix(mio::net::UnixListener::from_std(listener)),
+            endpoint,
+            self.config.clone(),
+        );
+        Ok(self.listen(queue))
     }
 
     /// Binds a Unix domain socket at `path` and accepts peers on it.

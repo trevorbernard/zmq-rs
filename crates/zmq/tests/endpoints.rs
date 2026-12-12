@@ -334,3 +334,57 @@ fn a_socket_tells_where_it_last_went() {
     push.bind("inproc://last").unwrap();
     assert_eq!(push.last_endpoint(), Some("inproc://last"));
 }
+
+#[test]
+fn a_listener_of_the_application_s_needs_an_io_thread() {
+    let context = Context::with_io_threads(0).unwrap();
+    let mut pull = context.socket::<Pull>().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    assert!(matches!(
+        pull.bind_tcp_listener(listener),
+        Err(Error::NoIoThread)
+    ));
+}
+
+#[test]
+fn a_listener_of_the_application_s_is_unbound_as_any_other() {
+    let context = Context::new().unwrap();
+    let mut pull = context.socket::<Pull>().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bound = pull.bind_tcp_listener(listener).unwrap();
+    assert_eq!(bound.tcp_addr(), Some(addr));
+    assert_eq!(pull.last_endpoint(), Some(bound.to_string().as_str()));
+
+    pull.unbind(format!("tcp://{addr}")).unwrap();
+    assert!(matches!(
+        pull.unbind(format!("tcp://{addr}")),
+        Err(Error::UnknownEndpoint(_))
+    ));
+    // Closed with the unbind, so the port can be bound again.
+    let started = std::time::Instant::now();
+    while TcpListener::bind(addr).is_err() {
+        assert!(started.elapsed() < FIVE, "the listener was never closed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_listener_in_the_abstract_namespace_is_bound_by_its_name() {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
+
+    let name = format!("zmq-rs-listener-{}", std::process::id());
+    let listener =
+        UnixListener::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap();
+    let context = Context::new().unwrap();
+    let mut pull = context.socket::<Pull>().unwrap();
+    let bound = pull.bind_unix_listener(listener).unwrap();
+    assert_eq!(bound.to_string(), format!("ipc://@{name}"));
+
+    let mut push = context.socket::<Push>().unwrap();
+    push.connect(bound).unwrap();
+    push.send("job").unwrap();
+    assert_eq!(pull.recv_timeout(FIVE).unwrap(), Some(Message::from("job")));
+}

@@ -1152,6 +1152,24 @@ impl Context {
         })
     }
 
+    /// Serves a listener the application made and bound at `endpoint`,
+    /// as libzmq serves the descriptor `ZMQ_USE_FD` names: as it is, so
+    /// nothing a bind would apply of `config` reaches it, and whatever
+    /// file it has is left when it closes. Accepted connections use
+    /// `config`.
+    pub(crate) fn adopt(
+        &self,
+        listener: StreamListener,
+        endpoint: String,
+        config: ConnectionConfig,
+    ) -> AcceptQueue {
+        let (connections, closed) = self.listen(listener, None, endpoint, config);
+        AcceptQueue {
+            connections,
+            closed: Some(closed),
+        }
+    }
+
     /// Serves `listener`, bound at `endpoint`, on an I/O thread, returning
     /// its accept queue and a receiver that disconnects once the thread has
     /// closed it.
