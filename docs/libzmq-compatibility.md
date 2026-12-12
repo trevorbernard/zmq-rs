@@ -213,7 +213,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_BINDTODEVICE` | `bind_to_device` | Same |
 | `ZMQ_METADATA` (d) | `add_metadata` | Same; Verified for the order announced (`tests/interop/tests/metadata.rs`) |
 | `ZMQ_ROUTER_NOTIFY` (d) | `set_notify` | Same; Verified (`tests/interop/tests/options.rs`) |
-| `ZMQ_IN_BATCH_SIZE` (d), `ZMQ_OUT_BATCH_SIZE` (d) | | Gap |
+| `ZMQ_IN_BATCH_SIZE` (d), `ZMQ_OUT_BATCH_SIZE` (d) | zmq-rs sizes its own reads and writes | N/A: they size libzmq's decoder buffer and encoder batch, so how much one system call moves, which neither the application nor a peer can observe |
 | `ZMQ_ONLY_FIRST_SUBSCRIBE` (d) | `set_only_first_subscribe` on PUB, XPUB, XSUB | Same; Verified, with it and without (`tests/interop/tests/xpubsub.rs`) |
 | `ZMQ_RECONNECT_STOP` (d) | `set_reconnect_stop` | Same; Verified (`tests/interop/tests/reconnect.rs`), but for `ZMQ_RECONNECT_STOP_AFTER_DISCONNECT`, an Exception |
 | `ZMQ_HELLO_MSG` (d), `ZMQ_DISCONNECT_MSG` (d), `ZMQ_HICCUP_MSG` (d) | `set_hello_message`, `set_disconnect_message`, `set_hiccup_message` | Same; Verified on DEALER and ROUTER (`tests/interop/tests/options.rs`) |
