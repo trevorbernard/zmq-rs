@@ -144,7 +144,9 @@ fn an_inproc_connection_holds_each_sockets_mark_as_it_is_now() {
         push.set_send_hwm(hwm(1));
         assert_eq!(fill(&mut push), 0, "1 and 4, with 7 queued");
         assert_eq!(drain(&mut pull), 7);
-        assert_eq!(fill(&mut push), 5);
+        // 1 and 4, and the reader last said how far it had got at 6, the
+        // last multiple of the low-water mark, 3.
+        assert_eq!(fill(&mut push), 4);
         pull.set_recv_hwm(Hwm::Unlimited);
         for _ in 0..1000 {
             push.try_send("x").unwrap();

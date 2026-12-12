@@ -44,13 +44,15 @@ Not planned unless someone asks for them.
 Each breaks an application that works on libzmq, or changes what a peer
 sees, with no safety gain.
 
-Two are open, found and held as they are by
-`tests/interop/tests/protocol_errors.rs`:
+Three are open. The first two are found and held as they are by
+`tests/interop/tests/protocol_errors.rs`, the third by
+`tests/interop/tests/high_water_mark.rs`:
 
 | libzmq | zmq-rs |
 |---|---|
 | Takes a handshake command sent as a message frame, without the command flag | Refuses it as a message sent before the handshake is done; its monitor is told `UnexpectedCommand` |
 | Takes metadata in which a property has no name | Refuses the command. Its monitor is told nothing on a NULL socket or a server, and `InvalidMetadata` on a client |
+| A pipe that is full takes nothing more when its mark is raised, until its reader next says how far it has got; what it takes as messages are then read follows marks its `inproc` peer worked out anew | The pipe has the room the raised mark gives at once, and counts what was read up to the last multiple of the new low-water mark |
 
 The others were closed, each from a test that libzmq passed and zmq-rs
 failed; two turned out not to be what was listed, and stand as
@@ -179,7 +181,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_BACKLOG` | `SocketOptions::backlog`, `set_backlog` | Same; Verified (`tests/interop/tests/backlog.rs`) |
 | `ZMQ_MAXMSGSIZE` | `max_message_size` | Same; Verified (`tests/interop/tests/max_message_size.rs`) |
 | No limit on a message's frames together, so one of endless `MORE` frames is held without bound (GHSA-h9gj-c9m7-qxqm) | `max_multipart_size`, off by default | zmq-rs only |
-| `ZMQ_SNDHWM`, `ZMQ_RCVHWM` | `send_hwm`, `recv_hwm` and their setters | Same |
+| `ZMQ_SNDHWM`, `ZMQ_RCVHWM` | `send_hwm`, `recv_hwm` and their setters | Same; Verified over `inproc` for how many messages a pipe takes, that a full one has room again once half its mark is read and not before, and a mark lowered on a live pipe (`tests/interop/tests/high_water_mark.rs`); Divergence for a mark raised on a full pipe, see [Divergences to close](#divergences-to-close); Unverified for a mark changed on a live `tcp` connection |
 | `ZMQ_MULTICAST_HOPS`, `ZMQ_MULTICAST_LOOP` (d) | | Gap, with UDP |
 | `ZMQ_RCVTIMEO`, `ZMQ_SNDTIMEO` | Per call | Exception (API shape) |
 | `ZMQ_IPV6`, `ZMQ_IPV4ONLY` | `ipv6`, `set_ipv6`; `ZMQ_IPV4ONLY` is its inverse | Same; Verified, as for `tcp://` above, and for binds made after it is set (`tests/interop/tests/ipv6.rs`) |

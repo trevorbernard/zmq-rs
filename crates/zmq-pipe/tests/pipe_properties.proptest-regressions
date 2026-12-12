@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b659e45eb4ca42c5ee778b22c7dc624961b92c4533def249a06a09d7a617549b # shrinks to kind = Queue(Some(5)), ops = [Send, Recv, Send, Send, Send, Send, Send]

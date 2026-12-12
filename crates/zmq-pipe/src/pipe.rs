@@ -434,10 +434,14 @@ impl<T> Writer<T> {
         notice & READER_CLOSED != 0
     }
 
-    /// Checks the high-water mark against the cached reader progress, and
-    /// reloads the reader's shared counter only when that looks full. Like
-    /// libzmq's `_peers_msgs_read`, this keeps the writer from pulling the
-    /// reader's cache line across cores on every send.
+    /// Checks the high-water mark against the reader's progress as last
+    /// heard, and looks again only when that makes the pipe full. As in
+    /// libzmq, whose reader tells the writer how far it has got once in
+    /// every low-water mark of items (`_peers_msgs_read`), progress
+    /// counts only up to the last such point: a full pipe has room again
+    /// once the reader has taken half the mark, not one item. It also
+    /// keeps the writer from pulling the reader's cache line across
+    /// cores on every send.
     fn is_full(&mut self) -> bool {
         let Some(hwm) = self.hwm else {
             return false;
@@ -445,14 +449,24 @@ impl<T> Writer<T> {
         if self.written - self.peer_read < hwm {
             return false;
         }
-        self.peer_read = self.shared.progress.read.load(Ordering::Acquire);
+        self.peer_read = self.heard(hwm);
         if self.written - self.peer_read < hwm {
             return false;
         }
         // Full unless the mark has changed since `notice` last looked.
         self.notice();
-        self.hwm
-            .is_some_and(|hwm| self.written - self.peer_read >= hwm)
+        let Some(hwm) = self.hwm else {
+            return false;
+        };
+        self.peer_read = self.heard(hwm);
+        self.written - self.peer_read >= hwm
+    }
+
+    /// How many items the reader had taken when it last passed a
+    /// low-water mark's worth, for a high-water mark of `hwm`.
+    fn heard(&self, hwm: u64) -> u64 {
+        let read = self.shared.progress.read.load(Ordering::Acquire);
+        read - read % low_water_mark(Some(hwm))
     }
 
     /// As [`poll_ready`](Self::poll_ready), registering no waker: `Pending`
@@ -884,17 +898,24 @@ mod tests {
     }
 
     #[test]
-    fn writer_stops_at_the_high_water_mark() {
+    fn a_full_writer_has_room_again_once_half_the_mark_is_read() {
         let (mut writer, mut reader) = pipe(hwm(4));
         for i in 0..4 {
             writer.try_send(i).unwrap();
         }
         assert_eq!(writer.try_send(4), Err(TrySendError::Full(4)));
         assert_eq!(reader.try_recv(), Ok(0));
-        writer.try_send(4).unwrap();
         assert_eq!(
-            writer.try_send(5),
-            Err(TrySendError::Full(5)),
+            writer.try_send(4),
+            Err(TrySendError::Full(4)),
+            "the reader says how far it has got at the low-water mark, as libzmq's"
+        );
+        assert_eq!(reader.try_recv(), Ok(1));
+        writer.try_send(4).unwrap();
+        writer.try_send(5).unwrap();
+        assert_eq!(
+            writer.try_send(6),
+            Err(TrySendError::Full(6)),
             "never more than 4 queued"
         );
     }

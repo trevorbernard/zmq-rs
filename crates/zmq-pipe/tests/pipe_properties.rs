@@ -101,8 +101,16 @@ struct Model {
 }
 
 impl Model {
+    /// Full while what is queued, and what was read since the reader last
+    /// passed a low-water mark, come to the high-water mark: the writer
+    /// hears of the reader's progress only then, as libzmq's does.
     fn full(&self) -> bool {
-        matches!(self.kind, Kind::Queue(Some(hwm)) if self.queue.len() >= hwm)
+        match (self.kind, self.lwm()) {
+            (Kind::Queue(Some(hwm)), Some(lwm)) => {
+                self.queue.len() as u64 + self.read % lwm >= hwm as u64
+            }
+            _ => false,
+        }
     }
 
     /// libzmq's `pipe_t::compute_lwm`.
