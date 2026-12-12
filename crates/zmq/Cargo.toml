@@ -29,6 +29,8 @@ bytes.workspace = true
 proptest.workspace = true
 zmq-test-ports.workspace = true
 zmq-test-zap.workspace = true
+# send(2) with MSG_OOB, to give a descriptor urgent data in a test.
+rustix = { workspace = true, features = ["net"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # setrlimit, to run a listener out of file descriptors in a test.

@@ -146,6 +146,20 @@ impl<'a> PollItem<'a> {
         Self::fd(fd, PollFlags::OUT)
     }
 
+    /// A file descriptor of the application's own, to [`poll`] with its
+    /// sockets until it has urgent data to read, such as a TCP
+    /// connection's out-of-band octet: libzmq's `ZMQ_POLLPRI`, which
+    /// like this is `poll(2)`'s `POLLPRI`. Ordinary data does not make it
+    /// ready; a failure or a hangup does, as for
+    /// [`fd_readable`](Self::fd_readable).
+    ///
+    /// # Errors
+    ///
+    /// As [`fd_readable`](Self::fd_readable).
+    pub fn fd_priority(fd: BorrowedFd<'a>) -> io::Result<Self> {
+        Self::fd(fd, PollFlags::PRI)
+    }
+
     fn fd(fd: BorrowedFd<'a>, events: PollFlags) -> io::Result<Self> {
         Ok(Self {
             target: Target::Fd(fd, events, WakeFd::for_thread()?),
@@ -226,7 +240,8 @@ impl fmt::Debug for PollItem<'_> {
             Target::Readable(_) | Target::SharedReadable(_) => "readable",
             Target::Writable(_) | Target::SharedWritable(_) => "writable",
             Target::Fd(_, events, _) if events.contains(PollFlags::IN) => "fd readable",
-            Target::Fd(..) => "fd writable",
+            Target::Fd(_, events, _) if events.contains(PollFlags::OUT) => "fd writable",
+            Target::Fd(..) => "fd priority",
             Target::Skipped => "skipped",
         };
         f.debug_tuple("PollItem").field(&interest).finish()

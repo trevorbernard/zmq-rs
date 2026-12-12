@@ -250,7 +250,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_msg_get (ZMQ_SRCFD)`, and the private property `__fd` it reads | `Message::source_fd`, `Message::property("__fd")` | Same; Verified over TCP, over IPC on Linux, and over `inproc`, which has none (`tests/interop/tests/metadata.rs`) |
 | `zmq_msg_routing_id`, `zmq_msg_group` and their setters (d) | `ClientId`, `PeerId`, `Group` | Same |
 | `zmq_poll` over sockets | `zmq::poll`, `poll_timeout`, over an array or a `Vec` of items | Same, and a `Monitor` with them (`Monitor::readable`); Verified for a REQ, whose request is sent and whose reply is taken in two calls (`tests/interop/tests/req_poll.rs`) |
-| `zmq_poll` over file descriptors | `PollItem::fd_readable`, `fd_writable`, with sockets in one `poll` | Same; Verified for a readable one (`crates/zmq/tests/libzmq/zmq_poll_fd.rs`); Exception (API shape) for `ZMQ_POLLERR`; Gap: `ZMQ_POLLPRI` |
+| `zmq_poll` over file descriptors | `PollItem::fd_readable`, `fd_writable`, `fd_priority`, with sockets in one `poll` | Same; Verified for a readable one (`crates/zmq/tests/libzmq/zmq_poll_fd.rs`) and for `ZMQ_POLLPRI`, which urgent data alone raises (`tests/interop/tests/poll_fd.rs`); Exception (API shape) for `ZMQ_POLLERR` |
 | `zmq_ppoll` | | Gap |
 | `zmq_poller_*` (d), with `zmq_poller_fd` and `_add_fd` | `zmq::poll`, `poll_timeout` over a `Vec`, file descriptors among its items | Exception (API shape); Gap: `zmq_poller_fd` |
 | `zmq_timers_*` (d) | | Exclusion |

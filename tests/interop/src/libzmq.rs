@@ -140,6 +140,8 @@ unsafe extern "C" {
     fn zmq_msg_close(msg: *mut RawMsg) -> c_int;
     fn zmq_msg_gets(msg: *const RawMsg, property: *const c_char) -> *const c_char;
     fn zmq_msg_get(msg: *const RawMsg, property: c_int) -> c_int;
+    fn zmq_poll(items: *mut RawPollItem, count: c_int, timeout: std::ffi::c_long) -> c_int;
+    fn send(fd: c_int, octets: *const c_void, len: usize, flags: c_int) -> isize;
     fn zmq_errno() -> c_int;
     fn zmq_has(capability: *const c_char) -> c_int;
     fn zmq_version(major: *mut c_int, minor: *mut c_int, patch: *mut c_int);
@@ -1316,4 +1318,51 @@ pub fn zap_handler(
             .expect("ZAP reply");
         request
     })
+}
+
+/// `zmq_pollitem_t` on Unix.
+#[repr(C)]
+struct RawPollItem {
+    socket: *mut c_void,
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+
+/// `ZMQ_POLLIN`.
+pub const POLLIN: i16 = 1;
+/// `ZMQ_POLLPRI`.
+pub const POLLPRI: i16 = 8;
+
+/// What `zmq_poll` reports of `fd` when asked for `events`, waiting at
+/// most `timeout`.
+pub fn poll_fd(fd: BorrowedFd<'_>, events: i16, timeout: Duration) -> i16 {
+    use std::os::fd::AsRawFd;
+    let mut item = RawPollItem {
+        socket: std::ptr::null_mut(),
+        fd: fd.as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    let millis = timeout.as_millis().try_into().expect("a short wait");
+    // SAFETY: `item` is one valid item, and its descriptor is open for
+    // the call.
+    check(unsafe { zmq_poll(&mut item, 1, millis) }).expect("zmq_poll");
+    item.revents
+}
+
+/// Sends `octet` on `stream` as urgent data (`MSG_OOB`).
+pub fn send_urgent(stream: &std::net::TcpStream, octet: u8) {
+    use std::os::fd::AsRawFd;
+    const MSG_OOB: c_int = 1;
+    // SAFETY: the descriptor is open and `octet` is one readable octet.
+    let sent = unsafe {
+        send(
+            stream.as_raw_fd(),
+            std::ptr::from_ref(&octet).cast(),
+            1,
+            MSG_OOB,
+        )
+    };
+    assert_eq!(sent, 1, "send: {}", io::Error::last_os_error());
 }

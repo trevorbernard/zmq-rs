@@ -224,3 +224,49 @@ fn a_thread_that_has_polled_descriptors_still_blocks_and_polls_sockets() {
     );
     drop(sender.join());
 }
+
+/// A TCP connection to ourselves: what is written to the first is read
+/// from the second.
+fn tcp_pair() -> (std::net::TcpStream, std::net::TcpStream) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (theirs, _) = listener.accept().unwrap();
+    (ours, theirs)
+}
+
+#[test]
+fn only_urgent_data_makes_a_descriptor_a_priority() {
+    let (mut ours, theirs) = tcp_pair();
+    ours.write_all(b"ordinary").unwrap();
+    let ready = zmq::poll_timeout(
+        [
+            PollItem::fd_readable(theirs.as_fd()).unwrap(),
+            PollItem::fd_priority(theirs.as_fd()).unwrap(),
+        ],
+        FIVE,
+    );
+    assert_eq!(
+        ready.unwrap(),
+        Some([true, false]),
+        "ordinary data is not urgent"
+    );
+
+    rustix::net::send(&ours, b"!", rustix::net::SendFlags::OOB).unwrap();
+    let ready = zmq::poll_timeout([PollItem::fd_priority(theirs.as_fd()).unwrap()], FIVE);
+    assert_eq!(ready.unwrap(), Some([true]));
+}
+
+#[test]
+fn urgent_data_ends_a_wait_for_it() {
+    let (ours, theirs) = tcp_pair();
+    let started = Instant::now();
+    let sender = thread::spawn(move || {
+        thread::sleep(BRIEFLY);
+        rustix::net::send(&ours, b"!", rustix::net::SendFlags::OOB).unwrap();
+        ours
+    });
+    let ready = zmq::poll_timeout([PollItem::fd_priority(theirs.as_fd()).unwrap()], FIVE);
+    assert_eq!(ready.unwrap(), Some([true]));
+    assert!(started.elapsed() >= BRIEFLY, "ready before it was sent");
+    drop(sender.join().unwrap());
+}
