@@ -55,6 +55,9 @@ struct Inner {
     /// for a name to be bound.
     inproc: Arc<Mutex<InprocRegistry>>,
     termination: Termination,
+    /// Whether a socket made from now on resolves to IPv6 unless told
+    /// otherwise (`zmq_ctx_set` of `ZMQ_IPV6`).
+    ipv6: AtomicBool,
 }
 
 /// Whether the context was shut down, and the sockets to wake when it is,
@@ -932,15 +935,39 @@ impl Context {
                 next: AtomicUsize::new(0),
                 inproc: Arc::default(),
                 termination: Termination::default(),
+                ipv6: AtomicBool::new(false),
             }),
         })
+    }
+
+    /// Sets whether sockets made from now on resolve to IPv6 unless told
+    /// otherwise, as libzmq's `zmq_ctx_set` of `ZMQ_IPV6`. Off at first.
+    pub fn set_ipv6(&self, ipv6: bool) {
+        self.inner.ipv6.store(ipv6, Ordering::Relaxed);
+    }
+
+    /// What [`set_ipv6`](Self::set_ipv6) was last given.
+    pub fn ipv6(&self) -> bool {
+        self.inner.ipv6.load(Ordering::Relaxed)
     }
 
     /// Binds a TCP port now, so errors such as an address in use are
     /// reported here, and accepts peers on an I/O thread. Accepted
     /// connections use `config`.
     pub fn bind(&self, addr: SocketAddr, config: ConnectionConfig) -> io::Result<Listener> {
-        let bound = listen_tcp(addr, &config.tcp, config.backlog).and_then(|listener| {
+        self.bind_or(addr, || Err(io::ErrorKind::Unsupported.into()), config)
+    }
+
+    /// As [`bind`](Self::bind). Where the system has no IPv6, an IPv6
+    /// `addr` gives way to the IPv4 address `ipv4` returns, as libzmq
+    /// resolves the endpoint again without `ZMQ_IPV6` there.
+    pub fn bind_or(
+        &self,
+        addr: SocketAddr,
+        ipv4: impl FnOnce() -> io::Result<SocketAddr>,
+        config: ConnectionConfig,
+    ) -> io::Result<Listener> {
+        let bound = listen_tcp(addr, ipv4, &config.tcp, config.backlog).and_then(|listener| {
             let local_addr = listener.local_addr()?;
             Ok((listener, local_addr))
         });

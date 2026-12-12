@@ -216,6 +216,20 @@ impl Context {
         })
     }
 
+    /// Sets whether sockets made from now on resolve `tcp` endpoints to
+    /// IPv6 (`zmq_ctx_set` of `ZMQ_IPV6`), unless their options
+    /// [say otherwise](SocketOptions::ipv6). Off at first, as in libzmq.
+    /// Affects every clone; sockets already made keep what they had.
+    pub fn set_ipv6(&self, ipv6: bool) {
+        self.core.set_ipv6(ipv6);
+    }
+
+    /// Whether sockets made now resolve to IPv6 (`zmq_ctx_get` of
+    /// `ZMQ_IPV6`).
+    pub fn ipv6(&self) -> bool {
+        self.core.ipv6()
+    }
+
     /// Shuts the context down, as libzmq's `zmq_ctx_shutdown` followed by
     /// `zmq_ctx_term` with a deadline. Affects every clone.
     ///

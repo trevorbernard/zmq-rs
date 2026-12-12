@@ -9,7 +9,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, SocketAddrV6, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, ToSocketAddrs};
 use std::time::Duration;
 
 use mio::event::Source;
@@ -40,41 +40,64 @@ type TcpStream = mio::net::TcpStream;
 #[cfg(unix)]
 type UnixStream = std::os::unix::net::UnixStream;
 
-/// Resolves `host`, preferring an IPv4 address as libzmq does with
-/// `ZMQ_IPV6` off, its default. Otherwise `localhost` may resolve to `::1`
-/// and never reach a `tcp://*:port` listener, which binds IPv4 only. Blocks
-/// while the name is looked up.
-pub fn resolve_tcp(host: &str, port: u16) -> io::Result<SocketAddr> {
+/// Resolves `host` as libzmq does: to an IPv4 address without `ipv6`
+/// (`ZMQ_IPV6`), and with it to an IPv6 address if the host has one,
+/// otherwise to its IPv4 address mapped into IPv6 (`::ffff:a.b.c.d`). So
+/// without `ipv6` an IPv6 address does not resolve, but for a mapped one,
+/// which is its IPv4 address; and with it `localhost` may be `::1` alone,
+/// which a listener bound to `127.0.0.1` never hears from. Blocks while
+/// a name is looked up.
+pub fn resolve_tcp(host: &str, port: u16, ipv6: bool) -> io::Result<SocketAddr> {
     let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
-    addrs
-        .iter()
-        .find(|addr| addr.is_ipv4())
-        .or_else(|| addrs.first())
-        .copied()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address")))
+    let found = if ipv6 {
+        addrs
+            .iter()
+            .find(|addr| addr.is_ipv6())
+            .or_else(|| addrs.first())
+            .copied()
+            .map(mapped)
+    } else {
+        addrs
+            .iter()
+            .find_map(|addr| match addr.ip().to_canonical() {
+                IpAddr::V4(ip) => Some(SocketAddr::from((ip, port))),
+                IpAddr::V6(_) => None,
+            })
+    };
+    found.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address")))
+}
+
+/// `addr` as an IPv6 address: an IPv4 one mapped, as libzmq has the
+/// resolver map it with `ZMQ_IPV6`.
+fn mapped(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V4(v4) => SocketAddr::from((v4.ip().to_ipv6_mapped(), v4.port())),
+        SocketAddr::V6(_) => addr,
+    }
 }
 
 /// The address of the network interface named `name`, as libzmq binds
-/// `tcp://eth0:port` and connects from `tcp://eth0:port;...`: an IPv4 one
-/// if it has one, as for host names. `None` if there is no such interface
-/// or it has no address.
-pub fn interface_addr(name: &str, port: u16) -> Option<SocketAddr> {
-    let interfaces: Vec<_> = if_addrs::get_if_addrs()
+/// `tcp://eth0:port` and connects from `tcp://eth0:port;...`: its first
+/// IPv6 address with `ipv6`, and its first IPv4 one without. `None` if
+/// there is no such interface or it has no address of that family.
+pub fn interface_addr(name: &str, port: u16, ipv6: bool) -> Option<SocketAddr> {
+    let interface = if_addrs::get_if_addrs()
         .ok()?
         .into_iter()
-        .filter(|interface| interface.name == name)
-        .collect();
-    let interface = interfaces
-        .iter()
-        .find(|interface| interface.ip().is_ipv4())
-        .or_else(|| interfaces.first())?;
-    Some(match interface.ip() {
-        IpAddr::V4(ip) => SocketAddr::from((ip, port)),
-        // A link-local address means nothing without its interface.
-        IpAddr::V6(ip) => {
-            SocketAddr::V6(SocketAddrV6::new(ip, port, 0, interface.index.unwrap_or(0)))
+        .find(|interface| interface.name == name && interface.ip().is_ipv6() == ipv6)?;
+    Some(scoped(interface.ip(), port, interface.index.unwrap_or(0)))
+}
+
+/// `ip` and `port` as the address of the interface numbered `index`. A
+/// link-local address means nothing without its interface, and no other
+/// address has one.
+fn scoped(ip: IpAddr, port: u16, index: u32) -> SocketAddr {
+    match ip {
+        IpAddr::V6(ip) if ip.is_unicast_link_local() => {
+            SocketAddr::V6(SocketAddrV6::new(ip, port, 0, index))
         }
-    })
+        ip => SocketAddr::new(ip, port),
+    }
 }
 
 /// What a TCP socket is given before it connects or listens, as libzmq's
@@ -92,6 +115,9 @@ pub struct TcpTuning {
     /// (`ZMQ_BUSY_POLL`, Linux's `SO_BUSY_POLL`). Ignored where that is
     /// not supported or not permitted.
     pub busy_poll: Option<Duration>,
+    /// Whether a host name is resolved to an IPv6 address (`ZMQ_IPV6`),
+    /// as [`resolve_tcp`] does for each attempt to connect to one.
+    pub ipv6: bool,
 }
 
 impl TcpTuning {
@@ -135,26 +161,60 @@ impl TcpTuning {
     }
 }
 
-/// A non-blocking TCP socket for `addr`'s family, tuned.
+/// A non-blocking TCP socket for `addr`'s family, tuned. An IPv6 one
+/// takes IPv4 peers too, by their mapped addresses, as libzmq sets every
+/// one it opens: not every system does by default.
 fn tcp_socket(addr: SocketAddr, tuning: &TcpTuning) -> io::Result<socket2::Socket> {
     let socket = socket2::Socket::new(
         socket2::Domain::for_address(addr),
         socket2::Type::STREAM,
         Some(socket2::Protocol::TCP),
     )?;
+    if addr.is_ipv6() {
+        let _ = socket.set_only_v6(false);
+    }
     socket.set_nonblocking(true)?;
     tuning.apply(&socket)?;
     Ok(socket)
 }
 
+/// What `open` makes for `addr`, or, where the system has no IPv6, for
+/// the IPv4 address `ipv4` gives in its place: libzmq's `tcp_open_socket`
+/// resolves the name again without `ZMQ_IPV6` there, so that the option
+/// can be set on any system. Returns the address used.
+fn downgrading<T>(
+    addr: SocketAddr,
+    ipv4: impl FnOnce() -> io::Result<SocketAddr>,
+    open: impl Fn(SocketAddr) -> io::Result<T>,
+) -> io::Result<(T, SocketAddr)> {
+    match open(addr) {
+        Err(err) if addr.is_ipv6() && no_such_family(&err) => {
+            let addr = ipv4()?;
+            Ok((open(addr)?, addr))
+        }
+        opened => Ok((opened?, addr)),
+    }
+}
+
+/// Whether a socket could not be made because the system does not have
+/// its address family.
+fn no_such_family(err: &io::Error) -> bool {
+    #[cfg(unix)]
+    return err.raw_os_error() == Some(libc::EAFNOSUPPORT);
+    #[cfg(not(unix))]
+    return err.kind() == io::ErrorKind::Unsupported;
+}
+
 /// Listens on `addr`, as mio's listener does, tuned first, with room for
-/// `backlog` connections not yet accepted (`ZMQ_BACKLOG`).
+/// `backlog` connections not yet accepted (`ZMQ_BACKLOG`). Where the
+/// system has no IPv6, an IPv6 `addr` gives way to what `ipv4` returns.
 pub(crate) fn listen_tcp(
     addr: SocketAddr,
+    ipv4: impl FnOnce() -> io::Result<SocketAddr>,
     tuning: &TcpTuning,
     backlog: u32,
 ) -> io::Result<TcpListener> {
-    let socket = tcp_socket(addr, tuning)?;
+    let (socket, addr) = downgrading(addr, ipv4, |addr| tcp_socket(addr, tuning))?;
     #[cfg(unix)]
     socket.set_reuse_address(true)?;
     socket.bind(&addr.into())?;
@@ -171,19 +231,21 @@ pub(crate) fn set_backlog(listener: &impl std::os::fd::AsFd, backlog: u32) -> io
 
 /// Starts a non-blocking connection to `addr`, tuned first, from `source`
 /// if given, as libzmq does for `tcp://source;host:port`: reusing the
-/// address, so that one source port can reach several servers.
+/// address, so that one source port can reach several servers. Where the
+/// system has no IPv6, an IPv6 `addr` gives way to what `ipv4` returns.
 fn connect_tcp(
     source: Option<SocketAddr>,
     addr: SocketAddr,
+    ipv4: impl FnOnce() -> io::Result<SocketAddr>,
     tuning: &TcpTuning,
 ) -> io::Result<TcpStream> {
     if source.is_none() && tuning.is_default() {
         return mio::net::TcpStream::connect(addr).map(Into::into);
     }
-    let socket = tcp_socket(addr, tuning)?;
+    let (socket, addr) = downgrading(addr, ipv4, |addr| tcp_socket(addr, tuning))?;
     if let Some(source) = source {
         socket.set_reuse_address(true)?;
-        socket.bind(&source.into())?;
+        socket.bind(&of_family(source, addr).into())?;
     }
     match socket.connect(&addr.into()) {
         Ok(()) => {}
@@ -194,6 +256,23 @@ fn connect_tcp(
     #[cfg(not(unix))]
     let stream = mio::net::TcpStream::from_std(stream);
     Ok(stream)
+}
+
+/// `source` for a socket of `addr`'s family. The two differ where an IPv6
+/// address gave way to an IPv4 one, and for a SOCKS proxy's source, which
+/// is given before the socket says which family it resolves to: an IPv4
+/// address and the same address mapped into IPv6 stand for each other, as
+/// do the addresses of every interface.
+fn of_family(source: SocketAddr, addr: SocketAddr) -> SocketAddr {
+    let ip: IpAddr = match (source.ip(), addr.is_ipv6()) {
+        (IpAddr::V4(ip), true) if ip.is_unspecified() => Ipv6Addr::UNSPECIFIED.into(),
+        (IpAddr::V4(ip), true) => ip.to_ipv6_mapped().into(),
+        (IpAddr::V6(ip), false) if ip.is_unspecified() => Ipv4Addr::UNSPECIFIED.into(),
+        (IpAddr::V6(ip), false) => ip.to_canonical(),
+        // Of the family already: as it is, with its scope.
+        _ => return source,
+    };
+    SocketAddr::new(ip, source.port())
 }
 
 /// Whether a non-blocking connect failed only because it is under way.
@@ -308,10 +387,14 @@ impl Stream {
     /// first.
     pub(crate) fn connect(address: &Address, tuning: &TcpTuning) -> io::Result<Self> {
         match address {
-            Address::Tcp(addr) => connect_tcp(None, *addr, tuning).map(Self::Tcp),
+            Address::Tcp(addr) => {
+                let ipv4 = || resolve_tcp(&addr.ip().to_string(), addr.port(), false);
+                connect_tcp(None, *addr, ipv4, tuning).map(Self::Tcp)
+            }
             Address::TcpHost { host, port, source } => {
-                let addr = resolve_tcp(host, *port)?;
-                connect_tcp(*source, addr, tuning).map(Self::Tcp)
+                let addr = resolve_tcp(host, *port, tuning.ipv6)?;
+                let ipv4 = || resolve_tcp(host, *port, false);
+                connect_tcp(*source, addr, ipv4, tuning).map(Self::Tcp)
             }
             #[cfg(unix)]
             Address::Ipc(path) => mio::net::UnixStream::connect(path).map(|s| Self::Unix(s.into())),
@@ -660,6 +743,165 @@ mod tests {
         (Stream::Unix(ours), theirs)
     }
 
+    /// For a bind or connect that has no IPv4 address to fall back to.
+    fn no_ipv4() -> io::Result<SocketAddr> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn addr(written: &str) -> SocketAddr {
+        written.parse().unwrap()
+    }
+
+    fn ipv6_available() -> bool {
+        std::net::TcpListener::bind("[::1]:0").is_ok()
+    }
+
+    #[test]
+    fn without_ipv6_an_address_resolves_only_to_ipv4() {
+        assert_eq!(
+            resolve_tcp("127.0.0.1", 7, false).unwrap(),
+            addr("127.0.0.1:7")
+        );
+        assert!(resolve_tcp("::1", 7, false).is_err());
+        // As glibc resolves it for libzmq.
+        assert_eq!(
+            resolve_tcp("::ffff:127.0.0.1", 7, false).unwrap(),
+            addr("127.0.0.1:7")
+        );
+    }
+
+    #[test]
+    fn with_ipv6_an_ipv4_address_is_mapped_into_ipv6() {
+        assert_eq!(
+            resolve_tcp("127.0.0.1", 7, true).unwrap(),
+            addr("[::ffff:127.0.0.1]:7")
+        );
+        assert_eq!(resolve_tcp("::1", 7, true).unwrap(), addr("[::1]:7"));
+    }
+
+    #[test]
+    fn a_name_resolves_to_the_family_asked_for() {
+        assert!(resolve_tcp("localhost", 7, false).unwrap().is_ipv4());
+        assert!(resolve_tcp("localhost", 7, true).unwrap().is_ipv6());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn an_interface_is_its_address_of_the_family_asked_for() {
+        assert_eq!(interface_addr("lo", 7, false), Some(addr("127.0.0.1:7")));
+        if ipv6_available() {
+            assert_eq!(interface_addr("lo", 7, true), Some(addr("[::1]:7")));
+        }
+        assert_eq!(interface_addr("no-such-interface", 7, false), None);
+        assert_eq!(interface_addr("no-such-interface", 7, true), None);
+    }
+
+    #[test]
+    fn only_a_link_local_address_is_scoped_to_its_interface() {
+        let link_local = scoped("fe80::1".parse().unwrap(), 7, 3);
+        assert_eq!(
+            link_local,
+            SocketAddr::V6(SocketAddrV6::new("fe80::1".parse().unwrap(), 7, 0, 3))
+        );
+        assert_eq!(scoped("::1".parse().unwrap(), 7, 3), addr("[::1]:7"));
+        assert_eq!(
+            scoped("2001:db8::1".parse().unwrap(), 7, 3),
+            addr("[2001:db8::1]:7")
+        );
+        assert_eq!(
+            scoped("127.0.0.1".parse().unwrap(), 7, 3),
+            addr("127.0.0.1:7")
+        );
+    }
+
+    /// Opens as a system without IPv6 does.
+    fn without_ipv6(addr: SocketAddr) -> io::Result<SocketAddr> {
+        if addr.is_ipv6() {
+            Err(io::Error::from_raw_os_error(libc::EAFNOSUPPORT))
+        } else {
+            Ok(addr)
+        }
+    }
+
+    #[test]
+    fn a_system_without_ipv6_is_given_the_ipv4_address() {
+        let ipv4 = addr("127.0.0.1:7");
+        let opened = downgrading(addr("[::1]:7"), || Ok(ipv4), without_ipv6).unwrap();
+        assert_eq!(opened, (ipv4, ipv4));
+    }
+
+    #[test]
+    fn a_system_without_ipv6_fails_as_the_ipv4_address_does() {
+        let unresolved = || Err(io::ErrorKind::NotFound.into());
+        let err = downgrading(addr("[::1]:7"), unresolved, without_ipv6).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn only_a_missing_ipv6_gives_way_to_ipv4() {
+        let never = || -> io::Result<SocketAddr> { panic!("asked for an IPv4 address") };
+        let in_use = |_| -> io::Result<()> { Err(io::ErrorKind::AddrInUse.into()) };
+        let err = downgrading(addr("[::1]:7"), never, in_use).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+
+        let no_family =
+            |_| -> io::Result<()> { Err(io::Error::from_raw_os_error(libc::EAFNOSUPPORT)) };
+        let err = downgrading(addr("127.0.0.1:7"), never, no_family).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EAFNOSUPPORT));
+
+        let opened = downgrading(addr("[::1]:7"), never, Ok).unwrap();
+        assert_eq!(opened, (addr("[::1]:7"), addr("[::1]:7")));
+    }
+
+    #[test]
+    fn a_source_is_of_the_family_of_the_address_it_connects_to() {
+        let ipv4 = addr("127.0.0.1:7");
+        for (source, of_ipv4) in [
+            ("[::ffff:127.0.0.1]:9", "127.0.0.1:9"),
+            ("[::]:9", "0.0.0.0:9"),
+            ("127.0.0.1:9", "127.0.0.1:9"),
+        ] {
+            assert_eq!(of_family(addr(source), ipv4), addr(of_ipv4), "{source}");
+        }
+        let ipv6 = addr("[::1]:7");
+        for (source, of_ipv6) in [
+            ("127.0.0.1:9", "[::ffff:127.0.0.1]:9"),
+            ("0.0.0.0:9", "[::]:9"),
+            ("[::ffff:127.0.0.1]:9", "[::ffff:127.0.0.1]:9"),
+            ("[::1]:9", "[::1]:9"),
+        ] {
+            assert_eq!(of_family(addr(source), ipv6), addr(of_ipv6), "{source}");
+        }
+        // A link-local source keeps the interface it is scoped to.
+        let scoped = SocketAddr::V6(SocketAddrV6::new("fe80::1".parse().unwrap(), 9, 0, 3));
+        assert_eq!(of_family(scoped, ipv6), scoped);
+    }
+
+    #[test]
+    fn a_host_is_resolved_for_the_connection_as_the_tuning_says() {
+        if !ipv6_available() {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address::TcpHost {
+            host: "127.0.0.1".to_owned(),
+            port: listener.local_addr().unwrap().port(),
+            source: None,
+        };
+        for ipv6 in [false, true] {
+            let tuning = TcpTuning {
+                ipv6,
+                ..TcpTuning::default()
+            };
+            let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap() else {
+                unreachable!()
+            };
+            let (_accepted, peer) = listener.accept().unwrap();
+            assert!(peer.ip().is_loopback());
+            assert_eq!(tcp.local_addr().unwrap().is_ipv6(), ipv6);
+        }
+    }
+
     #[test]
     fn read_appending_stops_at_the_limit_and_keeps_what_it_read() {
         let (mut stream, mut peer) = pair();
@@ -690,7 +932,8 @@ mod tests {
     fn a_refused_connection_fails_as_refused_whenever_it_is_asked_about() {
         let addr = zmq_test_ports::free_port();
         for attempt in 0..200 {
-            let err = match connect_tcp(None, addr, &TcpTuning::default()).map(Stream::Tcp) {
+            let err = match connect_tcp(None, addr, no_ipv4, &TcpTuning::default()).map(Stream::Tcp)
+            {
                 Err(err) => err,
                 Ok(stream) => loop {
                     match stream.finish_connect() {
@@ -746,7 +989,13 @@ mod tests {
 
     #[test]
     fn a_connection_and_its_listener_carry_the_type_of_service() {
-        let listener = listen_tcp("127.0.0.1:0".parse().unwrap(), &serviced(0x28), 100).unwrap();
+        let listener = listen_tcp(
+            "127.0.0.1:0".parse().unwrap(),
+            no_ipv4,
+            &serviced(0x28),
+            100,
+        )
+        .unwrap();
         assert_eq!(socket2::SockRef::from(&listener).tos_v4().unwrap(), 0x28);
 
         let address = Address::Tcp(listener.local_addr().unwrap());
@@ -772,7 +1021,8 @@ mod tests {
 
     #[test]
     fn an_ipv6_connection_carries_the_traffic_class() {
-        let Ok(listener) = listen_tcp("[::1]:0".parse().unwrap(), &serviced(0x28), 100) else {
+        let Ok(listener) = listen_tcp("[::1]:0".parse().unwrap(), no_ipv4, &serviced(0x28), 100)
+        else {
             return; // no IPv6 here
         };
         assert_eq!(socket2::SockRef::from(&listener).tclass_v6().unwrap(), 0x28);
@@ -785,7 +1035,7 @@ mod tests {
             bind_to_device: Some("lo".to_owned()),
             ..TcpTuning::default()
         };
-        let listener = match listen_tcp("127.0.0.1:0".parse().unwrap(), &tuning, 100) {
+        let listener = match listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100) {
             Ok(listener) => listener,
             // Before Linux 5.7 this takes CAP_NET_RAW.
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => return,
@@ -814,7 +1064,7 @@ mod tests {
             ..TcpTuning::default()
         };
         let addr = "127.0.0.1:0".parse().unwrap();
-        assert!(listen_tcp(addr, &tuning, 100).is_err());
+        assert!(listen_tcp(addr, no_ipv4, &tuning, 100).is_err());
         assert!(Stream::connect(&Address::Tcp(addr), &tuning).is_err());
     }
 
@@ -827,7 +1077,7 @@ mod tests {
             busy_poll: Some(Duration::from_micros(50)),
             ..TcpTuning::default()
         };
-        let listener = listen_tcp("127.0.0.1:0".parse().unwrap(), &tuning, 100).unwrap();
+        let listener = listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100).unwrap();
         let set = socket2::SockRef::from(&listener).busy_poll().unwrap();
         assert!(set == 50 || set == 0, "{set}");
     }

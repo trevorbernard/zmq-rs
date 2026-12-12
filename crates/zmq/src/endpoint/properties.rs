@@ -104,10 +104,12 @@ proptest! {
         {
             return Ok(());
         }
+        // An address is one of the family the socket resolves to.
+        let ipv6 = matches!(endpoint, Endpoint::Tcp(SocketAddr::V6(_)));
         let text = endpoint.to_string();
         let expected = Some(without_flowinfo(endpoint));
         for parse in [bind_target, connect_target] {
-            match parse(&text) {
+            match parse(&text, ipv6) {
                 Ok(target) => prop_assert_eq!(reported(target), expected.clone(), "{}", text),
                 Err(err) => prop_assert!(false, "{} does not parse: {}", text, err),
             }

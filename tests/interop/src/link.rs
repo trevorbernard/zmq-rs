@@ -133,8 +133,18 @@ impl Link {
         socket
     }
 
-    /// Joins `ours` and `theirs`, neither bound nor connected yet.
+    /// Has `ours` resolve to IPv6 if the link is over it, as
+    /// [`theirs`](Self::theirs) does.
+    pub fn prepare<T: SocketType>(self, ours: &mut zmq::Socket<T>) {
+        if self.transport == Transport::Tcp6 {
+            ours.set_ipv6(true);
+        }
+    }
+
+    /// Joins `ours` and `theirs`, neither bound nor connected yet,
+    /// [preparing](Self::prepare) `ours`.
     pub fn join<T: SocketType>(self, ours: &mut zmq::Socket<T>, theirs: &Socket) {
+        self.prepare(ours);
         match self.binds {
             Binds::Ours => {
                 let bound = ours.bind(self.wildcard()).unwrap();

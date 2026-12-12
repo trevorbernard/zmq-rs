@@ -131,9 +131,10 @@ Divergences that stand.
 
 | libzmq | zmq-rs | Status |
 |---|---|---|
-| `tcp://`: address, `*`, interface name, host name, wildcard port, `source;host:port` | The same | Same; Verified for an address and a wildcard port, every pair (`pairs.rs`) |
-| `tcp://` with `ZMQ_IPV6`: `*` binds `::` for both families, names resolve to IPv6 first | No option: `*` is `0.0.0.0`, names prefer IPv4 | Gap |
-| An IPv6 literal is refused without `ZMQ_IPV6` | Accepted | Same (accepts more); Verified over `[::1]`, every pair (`pairs.rs`) |
+| `tcp://`: address, `*`, interface name, host name, wildcard port, `source;host:port` | The same | Same; Verified for an address and a wildcard port, every pair (`pairs.rs`), and for where a bind to an address, `*`, an interface or a host name is reported (`tests/interop/tests/ipv6.rs`) |
+| `tcp://` with `ZMQ_IPV6`: `*` binds `::` for both families, a name or an interface is its IPv6 address if it has one, an IPv4 address is the same mapped into IPv6 (`::ffff:a.b.c.d`), and so is an IPv4 peer's | `SocketOptions::ipv6`: the same | Same; Verified: where a bind is reported, who reaches whom, and the peer's address, with the option on either side and without (`tests/interop/tests/ipv6.rs`) |
+| An IPv6 address without `ZMQ_IPV6`: a bind fails with `ENODEV`, and a connect is accepted and never made, unless through a SOCKS proxy | The same: `Error::NoSuchDevice`, and a connect that is retried for good | Same; Verified (`tests/interop/tests/ipv6.rs`, `options.rs`). An IPv4 address written as mapped (`[::ffff:127.0.0.1]`) is that IPv4 address without the option, which is glibc's doing in libzmq and so Verified on Linux alone |
+| With `ZMQ_IPV6` on a system that has no IPv6, an endpoint is resolved again without it | The same | Same |
 | `ipc://`: path, `ipc://*`, abstract `@name` on Linux | The same | Same; Verified, every pair (`pairs.rs`) |
 | `inproc://`, connect before bind, between any two socket types | The same | Same; Verified for mismatched types (`inproc_connect::multiple_threads`, ported) |
 | `udp://` for RADIO, DISH and DGRAM: unicast, multicast, broadcast | | Gap |
@@ -167,7 +168,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_SNDHWM`, `ZMQ_RCVHWM` | `send_hwm`, `recv_hwm` and their setters | Same |
 | `ZMQ_MULTICAST_HOPS`, `ZMQ_MULTICAST_LOOP` (d) | | Gap, with UDP |
 | `ZMQ_RCVTIMEO`, `ZMQ_SNDTIMEO` | Per call | Exception (API shape) |
-| `ZMQ_IPV6`, `ZMQ_IPV4ONLY` | | Gap |
+| `ZMQ_IPV6`, `ZMQ_IPV4ONLY` | `ipv6`, `set_ipv6`; `ZMQ_IPV4ONLY` is its inverse | Same; Verified, as for `tcp://` above, and for binds made after it is set (`tests/interop/tests/ipv6.rs`) |
 | `ZMQ_LAST_ENDPOINT` | The `Endpoint` that `bind` returns; nothing after a connect | Same; Gap after a connect |
 | `ZMQ_ROUTER_MANDATORY` | Always on | Exception (API shape) |
 | `ZMQ_TCP_KEEPALIVE`, `_CNT`, `_IDLE`, `_INTVL` | `TcpKeepalive` | Same; Gap: forcing probes off |
@@ -219,7 +220,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_THREAD_PRIORITY`, `ZMQ_THREAD_SCHED_POLICY` | | Gap |
 | `ZMQ_THREAD_AFFINITY_CPU_ADD`, `_REMOVE` | | Gap |
 | `ZMQ_THREAD_NAME_PREFIX`, `zmq_ctx_set_ext`, `zmq_ctx_get_ext` (d) | Threads are named `zmq-io-N` | Gap |
-| `ZMQ_IPV6` | | Gap |
+| `ZMQ_IPV6` | `Context::set_ipv6`, `Context::ipv6`: the default of sockets made afterwards | Same; Verified (`tests/interop/tests/ipv6.rs`) |
 | `ZMQ_BLOCKY` | Behaves as on | Gap |
 | `ZMQ_MAX_MSGSZ`, `ZMQ_MSG_T_SIZE`, `ZMQ_ZERO_COPY_RECV` (d) | | N/A |
 
@@ -287,12 +288,14 @@ known to fall short of the bar:
   - a SOCKS proxy that asks for a user name and password
   - an option on any socket type but the one named in its row
 - **libzmq's tests, as ported** (`crates/zmq/tests/libzmq/`), read
-  against the Reference's on 2026-11-22. Of 82, 48 have every case and
+  against the Reference's on 2026-11-22, `unbind_wildcard` and
+  `ctx_options` on 2026-12-08. Of 83, 49 have every case and
   assert what libzmq's assert. The others, by what keeps them from it:
   - **Cases left out**, for a Gap, an Exclusion or the API's shape:
     `poller` (7 of 49), `monitor` (3 of 10),
-    `radio_dish` (9 of 16), `router_notify`, `connect_rid`,
-    `unbind_wildcard`, `router_mandatory`, `security_curve`, `pair_tcp`,
+    `radio_dish` (10 of 16), `ctx_options` (3 of 10), `router_notify`,
+    `connect_rid`,
+    `router_mandatory`, `security_curve`, `pair_tcp`,
     `client_server`, `channel`, `scatter_gather`, `spec_dealer`,
     `spec_pushpull`, `pubsub`, `xpub_manual_last_value` and
     `proxy_single_socket`; and the options

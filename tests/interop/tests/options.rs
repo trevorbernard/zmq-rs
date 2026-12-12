@@ -141,25 +141,33 @@ fn asked_of_a_proxy(connect: impl FnOnce(String)) -> (Vec<u8>, Vec<u8>, TcpStrea
 
 #[test]
 fn a_socks_proxy_is_asked_the_same_by_both() {
-    for destination in ["127.0.0.1:5999", "somedomainname.org:5999", "[::1]:5999"] {
+    let destinations = ["127.0.0.1:5999", "somedomainname.org:5999", "[::1]:5999"];
+    // The proxy is asked for an address as it is written, whichever
+    // family the socket resolves to.
+    for (destination, ipv6) in destinations
+        .into_iter()
+        .flat_map(|destination| [false, true].map(|ipv6| (destination, ipv6)))
+    {
         let theirs = Socket::new(Kind::Push);
         let from_libzmq = asked_of_a_proxy(|proxy| {
             theirs.set_bytes_option(option::SOCKS_PROXY, proxy.as_bytes());
-            theirs.set_ipv6();
+            theirs.set(option::IPV6, i32::from(ipv6));
             theirs.connect_str(&format!("tcp://{destination}"));
         });
 
         let context = Context::new().unwrap();
         let mut ours = None;
         let from_us = asked_of_a_proxy(|proxy| {
-            let options = SocketOptions::new().socks_proxy(SocksProxy::new(&proxy).unwrap());
+            let options = SocketOptions::new()
+                .socks_proxy(SocksProxy::new(&proxy).unwrap())
+                .ipv6(ipv6);
             let push = ours.insert(context.socket_with::<Push>(options).unwrap());
             push.connect(format!("tcp://{destination}")).unwrap();
         });
         assert_eq!(
             (&from_us.0, &from_us.1),
             (&from_libzmq.0, &from_libzmq.1),
-            "{destination}"
+            "{destination}, ipv6 {ipv6}"
         );
         // The sockets go before the proxy's ends of their streams.
         drop((theirs, ours));

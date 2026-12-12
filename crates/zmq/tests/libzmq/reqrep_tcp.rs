@@ -7,7 +7,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use zmq::{Context, Rep, Req};
+use zmq::{Context, Rep, Req, SocketOptions};
 use zmq_test_ports::{free_endpoint, free_port};
 
 use crate::support::bounce_req_rep;
@@ -22,9 +22,13 @@ fn loopback(ipv6: bool) -> String {
 
 fn single_connect(ipv6: bool) {
     let context = Context::new().unwrap();
-    let mut sb = context.socket::<Rep>().unwrap();
+    let mut sb = context
+        .socket_with::<Rep>(SocketOptions::new().ipv6(ipv6))
+        .unwrap();
     let my_endpoint = sb.bind(loopback(ipv6)).unwrap().to_string();
-    let mut sc = context.socket::<Req>().unwrap();
+    let mut sc = context
+        .socket_with::<Req>(SocketOptions::new().ipv6(ipv6))
+        .unwrap();
     sc.connect(&my_endpoint).unwrap();
     let mut sc = bounce_req_rep(&mut sb, sc);
 
@@ -55,19 +59,27 @@ fn connect_address(source: SocketAddr, endpoint: &str) -> String {
 /// over: a source port is reused for a different destination.
 fn multi_connect_same_port(ipv6: bool) {
     let context = Context::new().unwrap();
-    let mut sb0 = context.socket::<Rep>().unwrap();
+    let mut sb0 = context
+        .socket_with::<Rep>(SocketOptions::new().ipv6(ipv6))
+        .unwrap();
     let my_endpoint_0 = sb0.bind(loopback(ipv6)).unwrap().to_string();
-    let mut sb1 = context.socket::<Rep>().unwrap();
+    let mut sb1 = context
+        .socket_with::<Rep>(SocketOptions::new().ipv6(ipv6))
+        .unwrap();
     let my_endpoint_1 = sb1.bind(loopback(ipv6)).unwrap().to_string();
     let (first, second) = (source(ipv6), source(ipv6));
 
-    let mut sc0 = context.socket::<Req>().unwrap();
+    let mut sc0 = context
+        .socket_with::<Req>(SocketOptions::new().ipv6(ipv6))
+        .unwrap();
     let my_endpoint_2 = connect_address(first, &my_endpoint_0);
     sc0.connect(&my_endpoint_2).unwrap();
     let my_endpoint_3 = connect_address(second, &my_endpoint_1);
     sc0.connect(&my_endpoint_3).unwrap();
 
-    let mut sc1 = context.socket::<Req>().unwrap();
+    let mut sc1 = context
+        .socket_with::<Req>(SocketOptions::new().ipv6(ipv6))
+        .unwrap();
     let my_endpoint_4 = connect_address(second, &my_endpoint_0);
     sc1.connect(&my_endpoint_4).unwrap();
     let my_endpoint_5 = connect_address(first, &my_endpoint_1);
@@ -92,12 +104,20 @@ fn multi_connect_same_port(ipv6: bool) {
 
 fn multi_connect(ipv6: bool) {
     let context = Context::new().unwrap();
-    let mut sbs: Vec<_> = (0..3).map(|_| context.socket::<Rep>().unwrap()).collect();
+    let mut sbs: Vec<_> = (0..3)
+        .map(|_| {
+            context
+                .socket_with::<Rep>(SocketOptions::new().ipv6(ipv6))
+                .unwrap()
+        })
+        .collect();
     let endpoints: Vec<_> = sbs
         .iter_mut()
         .map(|sb| sb.bind(loopback(ipv6)).unwrap().to_string())
         .collect();
-    let mut sc = context.socket::<Req>().unwrap();
+    let mut sc = context
+        .socket_with::<Req>(SocketOptions::new().ipv6(ipv6))
+        .unwrap();
     sc.connect(&endpoints[0]).unwrap();
     sc.connect(&endpoints[1]).unwrap();
     let my_endpoint_3 = connect_address(source(ipv6), &endpoints[2]);

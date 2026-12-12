@@ -306,7 +306,7 @@ The full list is in
 - **Against libzmq 2.2, 3.2 and 4.1,** which speak ZMTP 1.0, 2.0 and
   3.0, as separate processes the Nix dev shell builds
   (`just test-legacy`).
-- **libzmq's own regression tests,** 82 of its 139 ported, the rest listed
+- **libzmq's own regression tests,** 83 of its 139 ported, the rest listed
   with why (`crates/zmq/tests/libzmq`).
 - **Property tests against models:** subscription matching, XPUB events,
   ROUTER routing, pipes, the codec and handshakes.

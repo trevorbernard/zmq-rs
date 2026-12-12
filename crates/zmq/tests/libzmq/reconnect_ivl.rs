@@ -40,11 +40,13 @@ fn reconnect_ivl_against_pair_socket(context: &Context, server: &mut Socket<Pair
     bounce_pair(server, &mut client);
 }
 
-fn reconnect_ivl(bind: &str) {
+fn reconnect_ivl(bind: &str, ipv6: bool) {
     within(FIVE * 2, {
         let bind = bind.to_owned();
         move || {
             let context = Context::new().unwrap();
+            // As libzmq sets it on the test context for the IPv6 case.
+            context.set_ipv6(ipv6);
             let mut server = context.socket::<Pair>().unwrap();
             let endpoint = server.bind(&bind).unwrap().to_string();
             reconnect_ivl_against_pair_socket(&context, &mut server, &endpoint);
@@ -59,12 +61,12 @@ fn reconnect_ivl(bind: &str) {
 fn reconnect_ivl_ipc() {
     let path =
         std::env::temp_dir().join(format!("zmq-rs-reconnect-ivl-{}.ipc", std::process::id()));
-    reconnect_ivl(&format!("ipc://{}", path.display()));
+    reconnect_ivl(&format!("ipc://{}", path.display()), false);
 }
 
 #[test]
 fn reconnect_ivl_tcp_ipv4() {
-    reconnect_ivl(&free_endpoint());
+    reconnect_ivl(&free_endpoint(), false);
 }
 
 #[test]
@@ -73,5 +75,5 @@ fn reconnect_ivl_tcp_ipv6() {
         eprintln!("ipv6 is not available");
         return;
     }
-    reconnect_ivl(&format!("tcp://[::1]:{}", free_port().port()));
+    reconnect_ivl(&format!("tcp://[::1]:{}", free_port().port()), true);
 }

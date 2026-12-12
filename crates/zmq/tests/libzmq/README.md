@@ -23,9 +23,9 @@ comment names it and why: a copy of another test's body tells nothing.
 
 ## Not ported
 
-Of 139 tests, 82 are ported and these 57 are left out. Some of the
-ported ones lack cases, for the same reasons: `poller`, `monitor` and
-`radio_dish`.
+Of 139 tests, 83 are ported and these 56 are left out. Some of the
+ported ones lack cases, for the same reasons: `poller`, `monitor`,
+`radio_dish` and `ctx_options`.
 
 **Gaps**, features zmq-rs does not have yet:
 
@@ -36,7 +36,6 @@ ported ones lack cases, for the same reasons: `poller`, `monitor` and
 | `USE_FD`, `SRCFD` | `use_fd`, `srcfd` |
 | A proxy with one socket as both ends, or a REP end | `proxy_single_socket` |
 | A limit on a context's sockets | `many_sockets`, `system` |
-| Context options: `BLOCKY`, `IPV6`, thread options | `ctx_options` |
 | `SNDBUF`, `RCVBUF`, `PRIORITY` | `setsockopt` |
 | Draft sockets used from several threads | `thread_safe` |
 | `zmq_has`, `zmq_version` | `capabilities`, `ancillaries` |

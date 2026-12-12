@@ -57,6 +57,8 @@ pub struct SocketOptions {
     pub(crate) type_of_service: u8,
     pub(crate) bind_to_device: Option<String>,
     pub(crate) socks_proxy: Option<SocksProxy>,
+    /// `None` is the context's.
+    pub(crate) ipv6: Option<bool>,
     /// `None` or zero is no limit.
     pub(crate) handshake_timeout: Option<Duration>,
 }
@@ -84,6 +86,7 @@ impl Default for SocketOptions {
             type_of_service: 0,
             bind_to_device: None,
             socks_proxy: None,
+            ipv6: None,
             handshake_timeout: Some(Duration::from_secs(30)),
         }
     }
@@ -256,6 +259,41 @@ impl SocketOptions {
         self
     }
 
+    /// Whether `tcp` endpoints are resolved to IPv6 (`ZMQ_IPV6`; its
+    /// inverse is libzmq's deprecated `ZMQ_IPV4ONLY`). Off unless the
+    /// context [says otherwise](crate::Context::set_ipv6), as in libzmq.
+    ///
+    /// Without it, an address, an interface or a host name is its IPv4
+    /// address, `tcp://*` binds `0.0.0.0`, and an IPv6 address is none: a
+    /// bind to one fails with [`NoSuchDevice`](crate::Error::NoSuchDevice),
+    /// and a connect to one is accepted and never made, unless through a
+    /// [SOCKS proxy](Self::socks_proxy), which is asked for it as written.
+    ///
+    /// With it, a host or an interface is its IPv6 address if it has
+    /// one, so `localhost` may be `::1` alone; `tcp://*` binds `::`,
+    /// which IPv4 peers reach too; and an IPv4 address is the same
+    /// address mapped into IPv6, so a bind to `tcp://127.0.0.1:5555`
+    /// is reported as `tcp://[::ffff:127.0.0.1]:5555` and serves IPv4
+    /// peers, whose addresses are mapped likewise. On a system without
+    /// IPv6 the option does nothing.
+    ///
+    /// ```
+    /// use zmq::{Context, Pull, SocketOptions};
+    ///
+    /// let context = Context::new()?;
+    /// let mut jobs = context.socket_with::<Pull>(SocketOptions::new().ipv6(true))?;
+    /// # if std::net::TcpListener::bind("[::1]:0").is_ok() {
+    /// let bound = jobs.bind("tcp://*:*")?;
+    /// assert!(bound.to_string().starts_with("tcp://[::]:"));
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn ipv6(mut self, ipv6: bool) -> Self {
+        self.ipv6 = Some(ipv6);
+        self
+    }
+
     /// The SOCKS5 proxy TCP connections are made through
     /// (`ZMQ_SOCKS_PROXY`), none by default.
     #[must_use]
@@ -293,7 +331,11 @@ impl SocksProxy {
     /// as an endpoint's source does.
     pub fn new(address: &str) -> Result<Self, Error> {
         let invalid = || Error::InvalidEndpoint(address.to_owned());
-        let (host, port, source) = match connect_target(&format!("tcp://{address}")) {
+        // Parsed as an address of either family: which one the socket
+        // resolves to is its own option, known when it connects.
+        let endpoint = format!("tcp://{address}");
+        let target = connect_target(&endpoint, false).or_else(|_| connect_target(&endpoint, true));
+        let (host, port, source) = match target {
             Ok(Target::Tcp(addr)) => (addr.ip().to_string(), addr.port(), None),
             Ok(Target::TcpHost { host, port, source }) => (host, port, source),
             _ => return Err(invalid()),

@@ -857,6 +857,7 @@ impl<T: SocketType> Socket<T> {
                 type_of_service: options.type_of_service,
                 bind_to_device: options.bind_to_device,
                 busy_poll: None,
+                ipv6: options.ipv6.unwrap_or_else(|| context.ipv6()),
             },
             backlog: options.backlog,
             socks_proxy: options.socks_proxy.map(|proxy| proxy.0),
@@ -995,6 +996,12 @@ impl<T: SocketType> Socket<T> {
         self.peers.config_mut().tcp.bind_to_device = Some(device.into());
     }
 
+    /// Changes [`SocketOptions::ipv6`] for binds and connects made from now
+    /// on. Those already made keep what they had, as in libzmq.
+    pub fn set_ipv6(&mut self, ipv6: bool) {
+        self.peers.config_mut().tcp.ipv6 = ipv6;
+    }
+
     /// Changes [`SocketOptions::socks_proxy`] for binds and connects made from
     /// now on. Those already made keep what they had, as in libzmq.
     pub fn set_socks_proxy(&mut self, proxy: crate::SocksProxy) {
@@ -1073,12 +1080,15 @@ impl<T: SocketType> Socket<T> {
         let endpoint = &*endpoint;
         self.alive()?;
         endpoint::compatible(endpoint, T::KIND, true)?;
-        let target = endpoint::bind_target(endpoint)?;
+        let ipv6 = self.ipv6();
+        let target = endpoint::bind_target(endpoint, ipv6)?;
         self.served(&target)?;
         let (id, bound) = match target {
             Target::Tcp(addr) => self
                 .peers
-                .bind(addr)
+                .bind(addr, || {
+                    endpoint::bind_addr(endpoint, false).map_err(std::io::Error::other)
+                })
                 .map(|(id, addr)| (id, Endpoint::Tcp(addr))),
             Target::TcpHost { .. } => unreachable!("a bind resolves its host at once"),
             #[cfg(unix)]
@@ -1128,7 +1138,7 @@ impl<T: SocketType> Socket<T> {
         let endpoint = endpoint.written();
         let endpoint = &*endpoint;
         endpoint::compatible(endpoint, T::KIND, true)?;
-        let wanted = endpoint::bind_target(endpoint)?.into_endpoint();
+        let wanted = endpoint::bind_target(endpoint, self.ipv6())?.into_endpoint();
         let mut found = Vec::new();
         self.bound.retain(|(bound, id)| {
             let keep = Some(bound) != wanted.as_ref();
@@ -1177,6 +1187,12 @@ impl<T: SocketType> Socket<T> {
         self.peers.config_mut().immediate
     }
 
+    /// Whether binds and connects made now resolve to IPv6
+    /// ([`SocketOptions::ipv6`]).
+    fn ipv6(&mut self) -> bool {
+        self.peers.config_mut().tcp.ipv6
+    }
+
     /// Fails if `target` needs an I/O thread and the context has none.
     fn served(&self, target: &Target) -> Result<(), Error> {
         if matches!(target, Target::Inproc(_)) || self.peers.has_io_threads() {
@@ -1208,7 +1224,7 @@ impl<T: SocketType> Socket<T> {
     ) -> Result<Option<zmq_core::PeerKey>, Error> {
         self.alive()?;
         endpoint::compatible(endpoint, T::KIND, false)?;
-        let target = endpoint::connect_target(endpoint)?;
+        let target = endpoint::connect_target(endpoint, self.ipv6())?;
         self.served(&target)?;
         if connects_once::<T>() && !matches!(target, Target::Inproc(_)) && self.holds(endpoint) {
             return Ok(None);
@@ -1244,6 +1260,7 @@ impl<T: SocketType> Socket<T> {
     pub fn disconnect(&mut self, endpoint: impl ToEndpoint) -> Result<(), Error> {
         let endpoint = endpoint.written();
         let endpoint = &*endpoint;
+        let ipv6 = self.ipv6();
         let as_written = self
             .connected
             .iter()
@@ -1254,14 +1271,14 @@ impl<T: SocketType> Socket<T> {
             None
         } else {
             endpoint::compatible(endpoint, T::KIND, false)?;
-            Some(endpoint::connect_target(endpoint)?)
+            Some(endpoint::connect_target(endpoint, ipv6)?)
         };
-        let wanted_addr = wanted.as_ref().and_then(Target::resolve);
+        let wanted_addr = wanted.as_ref().and_then(|wanted| wanted.resolve(ipv6));
         let mut found = Vec::new();
         self.connected.retain(|(written, connected, id)| {
             let keep = match &wanted {
                 None => written != endpoint,
-                Some(wanted) => !connected.names(wanted, wanted_addr),
+                Some(wanted) => !connected.names(wanted, wanted_addr, ipv6),
             };
             if !keep {
                 found.push(*id);

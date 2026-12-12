@@ -439,9 +439,15 @@ impl Peers {
         (endpoint, Some(self.add(connection, endpoint)))
     }
 
-    /// Binds `addr` and accepts peers on it. Returns the bound address.
-    pub fn bind(&mut self, addr: SocketAddr) -> io::Result<(EndpointId, SocketAddr)> {
-        let listener = self.context.bind(addr, self.config.clone())?;
+    /// Binds `addr` and accepts peers on it. Returns the bound address:
+    /// where the system has no IPv6, an IPv6 `addr` gives way to the
+    /// IPv4 address `ipv4` returns.
+    pub fn bind(
+        &mut self,
+        addr: SocketAddr,
+        ipv4: impl FnOnce() -> io::Result<SocketAddr>,
+    ) -> io::Result<(EndpointId, SocketAddr)> {
+        let listener = self.context.bind_or(addr, ipv4, self.config.clone())?;
         let local = listener.local_addr();
         Ok((self.listen(listener.into_queue()), local))
     }

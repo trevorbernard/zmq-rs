@@ -194,11 +194,15 @@ fn a_connection_can_be_named_by_its_address() {
     };
     let mut push = context.socket::<Push>().unwrap();
     push.connect(format!("tcp://localhost:{port}")).unwrap();
+    // Another connection, which no name for the first one is a name for.
+    let other = format!("tcp://127.0.0.1:{}", free_port().port());
+    push.connect(&other).unwrap();
     push.disconnect(format!("tcp://127.0.0.1:{port}")).unwrap();
     assert!(matches!(
         push.disconnect(format!("tcp://localhost:{port}")),
         Err(Error::UnknownEndpoint(_))
     ));
+    push.disconnect(&other).unwrap();
 }
 
 #[test]

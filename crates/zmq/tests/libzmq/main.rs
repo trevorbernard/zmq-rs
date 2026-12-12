@@ -15,6 +15,7 @@ mod bind_src_address;
 mod conflate;
 mod connect_resolve;
 mod connect_rid;
+mod ctx_options;
 mod diffserv;
 mod disconnect_inproc;
 mod heartbeats;

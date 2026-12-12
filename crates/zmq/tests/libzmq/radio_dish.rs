@@ -3,14 +3,13 @@
 //!
 //! Not ported, as zmq-rs has no UDP transport: `test_radio_dish_udp`,
 //! `test_radio_dish_mcast` and `test_radio_dish_no_loop`, each over IPv4
-//! and IPv6; nor `test_radio_bind_fails_ipv6`, which differs from the
-//! IPv4 case only in setting `ZMQ_IPV6`, an option zmq-rs has yet to have.
+//! and IPv6.
 
 use std::net::TcpListener;
 use std::thread;
 use std::time::Duration;
 
-use zmq::{Context, Dish, Error, Frame, Group, Radio, Socket};
+use zmq::{Context, Dish, Error, Frame, Group, Radio, Socket, SocketOptions};
 use zmq_test_ports::{free_endpoint, free_port};
 
 use crate::support::{FIVE, settle, within};
@@ -77,15 +76,17 @@ fn join_twice_fails() {
     assert!(!dish.join(&group("Movies")));
 }
 
-fn radio_dish_tcp_poll(loopback: &str) {
+fn radio_dish_tcp_poll(ipv6: bool) {
     let context = Context::new().unwrap();
-    let mut radio = context.socket::<Radio>().unwrap();
+    let options = SocketOptions::new().ipv6(ipv6);
+    let loopback = if ipv6 { "[::1]" } else { "127.0.0.1" };
+    let mut radio = context.socket_with::<Radio>(options.clone()).unwrap();
     let endpoint = radio
         .bind(format!("tcp://{loopback}:{}", free_port().port()))
         .unwrap()
         .to_string();
 
-    let mut dish = context.socket::<Dish>().unwrap();
+    let mut dish = context.socket_with::<Dish>(options).unwrap();
     assert!(dish.join(&group("Movies")));
     dish.connect(&endpoint).unwrap();
     settle();
@@ -118,18 +119,22 @@ fn radio_dish_tcp_poll(loopback: &str) {
 #[test]
 fn radio_bind_fails() {
     let context = Context::new().unwrap();
-    let mut radio = context.socket::<Radio>().unwrap();
-    assert!(matches!(
-        radio.bind("udp://*:5556"),
-        Err(Error::IncompatibleTransport(_))
-    ));
+    for ipv6 in [false, true] {
+        let options = SocketOptions::new().ipv6(ipv6);
+        let mut radio = context.socket_with::<Radio>(options).unwrap();
+        assert!(matches!(
+            radio.bind("udp://*:5556"),
+            Err(Error::IncompatibleTransport(_))
+        ));
+    }
 }
 
 #[test]
 fn dish_connect_fails() {
     let context = Context::new().unwrap();
-    for url in ["udp://127.0.0.1:5556", "udp://[::1]:5556"] {
-        let mut dish = context.socket::<Dish>().unwrap();
+    for (url, ipv6) in [("udp://127.0.0.1:5556", false), ("udp://[::1]:5556", true)] {
+        let options = SocketOptions::new().ipv6(ipv6);
+        let mut dish = context.socket_with::<Dish>(options).unwrap();
         assert!(matches!(
             dish.connect(url),
             Err(Error::IncompatibleTransport(_))
@@ -139,7 +144,7 @@ fn dish_connect_fails() {
 
 #[test]
 fn radio_dish_tcp_poll_ipv4() {
-    radio_dish_tcp_poll("127.0.0.1");
+    radio_dish_tcp_poll(false);
 }
 
 #[test]
@@ -148,5 +153,5 @@ fn radio_dish_tcp_poll_ipv6() {
         eprintln!("ipv6 is not available");
         return;
     }
-    radio_dish_tcp_poll("[::1]");
+    radio_dish_tcp_poll(true);
 }

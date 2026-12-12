@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 
 /// Why making a socket, binding or connecting failed.
@@ -174,11 +174,12 @@ impl Target {
         }
     }
 
-    /// The address a TCP target resolves to now, looking a host name up.
-    pub(crate) fn resolve(&self) -> Option<SocketAddr> {
+    /// The address a TCP target resolves to now, looking a host name up,
+    /// to IPv6 with `ipv6` and to IPv4 without.
+    pub(crate) fn resolve(&self, ipv6: bool) -> Option<SocketAddr> {
         match self {
             Self::Tcp(addr) => Some(*addr),
-            Self::TcpHost { host, port, .. } => zmq_core::resolve_tcp(host, *port).ok(),
+            Self::TcpHost { host, port, .. } => zmq_core::resolve_tcp(host, *port, ipv6).ok(),
             _ => None,
         }
     }
@@ -186,8 +187,8 @@ impl Target {
     /// Whether a connection made to `self` is one `wanted`, as given to
     /// `disconnect`, names: the same target, or one that resolves to the
     /// same address, `wanted_addr` being what `wanted` resolves to.
-    pub(crate) fn names(&self, wanted: &Self, wanted_addr: Option<SocketAddr>) -> bool {
-        self == wanted || (wanted_addr.is_some() && self.resolve() == wanted_addr)
+    pub(crate) fn names(&self, wanted: &Self, wanted_addr: Option<SocketAddr>, ipv6: bool) -> bool {
+        self == wanted || (wanted_addr.is_some() && self.resolve(ipv6) == wanted_addr)
     }
 }
 
@@ -213,20 +214,21 @@ pub(crate) fn compatible(endpoint: &str, kind: zmtp::SocketType, bind: bool) -> 
     Ok(())
 }
 
-/// Parses `endpoint` for binding.
-pub(crate) fn bind_target(endpoint: &str) -> Result<Target, Error> {
+/// Parses `endpoint` for binding, a `tcp` one resolved to IPv6 with `ipv6`.
+pub(crate) fn bind_target(endpoint: &str, ipv6: bool) -> Result<Target, Error> {
     match local_target(endpoint)? {
         Some(target) => Ok(target),
-        None => bind_addr(endpoint).map(Target::Tcp),
+        None => bind_addr(endpoint, ipv6).map(Target::Tcp),
     }
 }
 
-/// Parses `endpoint` for connecting.
-pub(crate) fn connect_target(endpoint: &str) -> Result<Target, Error> {
+/// Parses `endpoint` for connecting, a `tcp` one resolved to IPv6 with
+/// `ipv6`.
+pub(crate) fn connect_target(endpoint: &str, ipv6: bool) -> Result<Target, Error> {
     match local_target(endpoint)? {
         Some(Target::IpcAnywhere) => Err(invalid(endpoint)),
         Some(target) => Ok(target),
-        None => connect_addr(endpoint),
+        None => connect_addr(endpoint, ipv6),
     }
 }
 
@@ -266,22 +268,28 @@ fn local_target(endpoint: &str) -> Result<Option<Target>, Error> {
 }
 
 /// The address to bind for `endpoint`: `*` for every interface, an
-/// address, an interface name or a host name, as libzmq binds. `*` as
-/// the port means any free port.
-fn bind_addr(endpoint: &str) -> Result<SocketAddr, Error> {
+/// address, an interface name or a host name, as libzmq binds, each of
+/// them resolved to IPv6 with `ipv6` (`ZMQ_IPV6`) and to IPv4 without.
+/// `*` as the port means any free port.
+pub(crate) fn bind_addr(endpoint: &str, ipv6: bool) -> Result<SocketAddr, Error> {
     let address = tcp_address(endpoint)?;
-    // No host at all is one that does not resolve.
-    if address.len() > 1 && address.starts_with(':') {
+    // No host at all is one that does not resolve. `::1:5`, an IPv6
+    // address without its brackets, has one.
+    if address
+        .rsplit_once(':')
+        .is_some_and(|(host, port)| host.is_empty() && !port.is_empty())
+    {
         return Err(Error::NoSuchDevice(endpoint.to_owned()));
     }
     let (host, port) = host_port(address, endpoint)?;
     let port = local_port(port, endpoint)?;
-    if let Some(addr) = local_addr(host, port) {
+    if let Some(addr) = local_addr(host, port, ipv6) {
         return Ok(addr);
     }
     // A host name is resolved at once, as libzmq's bind does. One
-    // that does not resolve is libzmq's ENODEV.
-    zmq_core::resolve_tcp(host, port).map_err(|_| Error::NoSuchDevice(endpoint.to_owned()))
+    // that does not resolve is libzmq's ENODEV, and so is an IPv6
+    // address without `ipv6`.
+    zmq_core::resolve_tcp(host, port, ipv6).map_err(|_| Error::NoSuchDevice(endpoint.to_owned()))
 }
 
 /// What to connect to for `endpoint`. A host name is resolved only when
@@ -289,13 +297,22 @@ fn bind_addr(endpoint: &str) -> Result<SocketAddr, Error> {
 /// `tcp://source;host:port`, the connection is made from `source`, an
 /// address of our own as for a bind, but never a host name: libzmq looks
 /// nothing up for it.
-fn connect_addr(endpoint: &str) -> Result<Target, Error> {
+///
+/// An address is one only if libzmq resolves it with `ipv6` (`ZMQ_IPV6`)
+/// as it is, an IPv4 one without and an IPv6 one with. One it resolves to
+/// another, as an IPv4 address with `ipv6` to the same mapped into IPv6,
+/// is kept as written, and resolved when connecting as a name is: it is
+/// what the socket's monitors and its SOCKS proxy are told. An IPv6
+/// address without `ipv6` is kept too, and resolves to nothing: no
+/// connection is made to it, but through a SOCKS proxy, which is asked
+/// for it as written.
+fn connect_addr(endpoint: &str, ipv6: bool) -> Result<Target, Error> {
     let address = tcp_address(endpoint)?;
     let (source, address) = match address.rsplit_once(';') {
         Some((source, address)) => {
             let (host, port) = host_port(source, endpoint)?;
-            let source =
-                local_addr(host, local_port(port, endpoint)?).ok_or_else(|| invalid(endpoint))?;
+            let source = local_addr(host, local_port(port, endpoint)?, ipv6)
+                .ok_or_else(|| invalid(endpoint))?;
             (Some(source), address)
         }
         None => (None, address),
@@ -305,26 +322,23 @@ fn connect_addr(endpoint: &str) -> Result<Target, Error> {
         return Err(invalid(endpoint));
     }
     let port = parse_port(port, endpoint)?;
-    // An IPv6 address, perhaps with a scope such as `fe80::1%eth0`, which
-    // only the system resolver parses. It is numeric, so nothing is looked
-    // up.
-    let ipv6 = host.contains(':');
-    if source.is_none() {
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            return Ok(Target::Tcp(SocketAddr::new(ip, port)));
+    let written = host.parse::<IpAddr>();
+    // An IPv6 address may have a scope such as `fe80::1%eth0`, which
+    // only the system resolver parses.
+    let scoped = host
+        .split_once('%')
+        .is_some_and(|(ip, scope)| ip.parse::<Ipv6Addr>().is_ok() && !scope.is_empty());
+    if written.is_ok() || scoped {
+        // Numeric, so nothing is looked up. An address that resolves to
+        // nothing is an IPv6 one without `ipv6`: no connection is ever
+        // made to it, but it is what a SOCKS proxy is asked for.
+        if let Ok(addr) = zmq_core::resolve_tcp(host, port, ipv6) {
+            let rewritten = written.is_ok_and(|ip| ip != addr.ip());
+            if !rewritten && source.is_none() {
+                return Ok(Target::Tcp(addr));
+            }
         }
-        if ipv6 {
-            return zmq_core::resolve_tcp(host, port)
-                .map(Target::Tcp)
-                .map_err(|_| invalid(endpoint));
-        }
-    }
-    let valid = if ipv6 {
-        zmq_core::resolve_tcp(host, port).is_ok()
-    } else {
-        is_host_name(host)
-    };
-    if !valid {
+    } else if !is_host_name(host) {
         return Err(invalid(endpoint));
     }
     Ok(Target::TcpHost {
@@ -335,16 +349,21 @@ fn connect_addr(endpoint: &str) -> Result<Target, Error> {
 }
 
 /// An address of our own, as libzmq takes one for a bind or a connect's
-/// source: `*` for every interface, an address, or an interface name.
-/// Nothing is looked up.
-fn local_addr(host: &str, port: u16) -> Option<SocketAddr> {
+/// source: `*` for every interface, an address, or an interface name,
+/// each of the family `ipv6` calls for. Nothing is looked up.
+fn local_addr(host: &str, port: u16, ipv6: bool) -> Option<SocketAddr> {
     if host == "*" {
-        return Some(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)));
+        let any: IpAddr = if ipv6 {
+            Ipv6Addr::UNSPECIFIED.into()
+        } else {
+            Ipv4Addr::UNSPECIFIED.into()
+        };
+        return Some(SocketAddr::new(any, port));
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return Some(SocketAddr::new(ip, port));
+    if host.parse::<IpAddr>().is_ok() {
+        return zmq_core::resolve_tcp(host, port, ipv6).ok();
     }
-    zmq_core::interface_addr(host, port)
+    zmq_core::interface_addr(host, port, ipv6)
 }
 
 /// A port of our own: `*` for any free one.
@@ -452,45 +471,132 @@ mod tests {
 
     #[test]
     fn bind_wildcards() {
-        assert_eq!(bind_addr("tcp://*:5555").unwrap(), addr("0.0.0.0:5555"));
-        assert_eq!(bind_addr("tcp://127.0.0.1:*").unwrap(), addr("127.0.0.1:0"));
-        assert_eq!(bind_addr("tcp://*:*").unwrap(), addr("0.0.0.0:0"));
-        assert_eq!(bind_addr("tcp://[::1]:7").unwrap(), addr("[::1]:7"));
+        assert_eq!(
+            bind_addr("tcp://*:5555", false).unwrap(),
+            addr("0.0.0.0:5555")
+        );
+        assert_eq!(
+            bind_addr("tcp://127.0.0.1:*", false).unwrap(),
+            addr("127.0.0.1:0")
+        );
+        assert_eq!(bind_addr("tcp://*:*", false).unwrap(), addr("0.0.0.0:0"));
+    }
+
+    #[test]
+    fn with_ipv6_a_bind_is_to_an_ipv6_address() {
+        assert_eq!(bind_addr("tcp://*:5555", true).unwrap(), addr("[::]:5555"));
+        assert_eq!(bind_addr("tcp://[::1]:7", true).unwrap(), addr("[::1]:7"));
+        // Without its brackets, as libzmq takes it.
+        assert_eq!(bind_addr("tcp://::1:7", true).unwrap(), addr("[::1]:7"));
+        // An IPv4 address is the same one, mapped.
+        assert_eq!(
+            bind_addr("tcp://127.0.0.1:*", true).unwrap(),
+            addr("[::ffff:127.0.0.1]:0")
+        );
+        assert!(bind_addr("tcp://localhost:7", true).unwrap().is_ipv6());
+    }
+
+    #[test]
+    fn without_ipv6_an_ipv6_address_is_not_bound_and_resolves_to_nothing() {
+        for endpoint in ["tcp://[::1]:7", "tcp://::1:7", "tcp://[::]:7"] {
+            assert!(
+                matches!(bind_addr(endpoint, false), Err(Error::NoSuchDevice(_))),
+                "{endpoint}"
+            );
+            assert_eq!(
+                connect_addr(endpoint, false).unwrap().resolve(false),
+                None,
+                "{endpoint}"
+            );
+        }
+        assert!(matches!(
+            connect_addr("tcp://[::1]:0;127.0.0.1:7", false),
+            Err(Error::InvalidEndpoint(_))
+        ));
+        // Not an address of either family.
+        assert!(matches!(
+            connect_addr("tcp://[::zz]:7", false),
+            Err(Error::InvalidEndpoint(_))
+        ));
+        // A scope names an interface.
+        assert!(matches!(
+            connect_addr("tcp://[fe80::1%]:7", true),
+            Err(Error::InvalidEndpoint(_))
+        ));
     }
 
     #[test]
     fn connect_addresses() {
         assert_eq!(
-            connect_addr("tcp://127.0.0.1:5555").unwrap(),
+            connect_addr("tcp://127.0.0.1:5555", false).unwrap(),
             Target::Tcp(addr("127.0.0.1:5555"))
         );
         assert_eq!(
-            connect_addr("tcp://[::1]:5555").unwrap(),
+            connect_addr("tcp://[::1]:5555", true).unwrap(),
             Target::Tcp(addr("[::1]:5555"))
         );
         // Resolved only when connecting, as libzmq does.
+        for ipv6 in [false, true] {
+            assert_eq!(
+                connect_addr("tcp://no-such-host.invalid:5555", ipv6).unwrap(),
+                Target::TcpHost {
+                    host: "no-such-host.invalid".into(),
+                    port: 5555,
+                    source: None,
+                }
+            );
+        }
+    }
+
+    /// Reported as the mapped address, a connection would be named to the
+    /// socket's monitors and its SOCKS proxy as libzmq does not name it.
+    #[test]
+    fn an_address_libzmq_resolves_to_another_is_kept_as_written() {
+        for (endpoint, ipv6, host) in [
+            ("tcp://127.0.0.1:5555", true, "127.0.0.1"),
+            ("tcp://[::ffff:127.0.0.1]:5555", false, "::ffff:127.0.0.1"),
+        ] {
+            let target = connect_addr(endpoint, ipv6).unwrap();
+            assert_eq!(
+                target,
+                Target::TcpHost {
+                    host: host.into(),
+                    port: 5555,
+                    source: None,
+                }
+            );
+            let resolved = target.resolve(ipv6).unwrap();
+            assert_eq!(resolved.is_ipv6(), ipv6, "{endpoint}");
+            assert_eq!(resolved.ip().to_canonical(), addr("127.0.0.1:1").ip());
+        }
+        // Mapped already, with the option that maps.
         assert_eq!(
-            connect_addr("tcp://no-such-host.invalid:5555").unwrap(),
-            Target::TcpHost {
-                host: "no-such-host.invalid".into(),
-                port: 5555,
-                source: None,
-            }
+            connect_addr("tcp://[::ffff:127.0.0.1]:5555", true).unwrap(),
+            Target::Tcp(addr("[::ffff:127.0.0.1]:5555"))
         );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn binds_take_an_interface_name() {
-        assert_eq!(bind_addr("tcp://lo:*").unwrap(), addr("127.0.0.1:0"));
-        assert_eq!(bind_addr("tcp://lo:5555").unwrap(), addr("127.0.0.1:5555"));
+        assert_eq!(bind_addr("tcp://lo:*", false).unwrap(), addr("127.0.0.1:0"));
+        assert_eq!(
+            bind_addr("tcp://lo:5555", false).unwrap(),
+            addr("127.0.0.1:5555")
+        );
+        if std::net::TcpListener::bind("[::1]:0").is_ok() {
+            assert_eq!(
+                bind_addr("tcp://lo:5555", true).unwrap(),
+                addr("[::1]:5555")
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn connections_can_name_their_source() {
         assert_eq!(
-            connect_addr("tcp://127.0.0.1:*;localhost:5555").unwrap(),
+            connect_addr("tcp://127.0.0.1:*;localhost:5555", false).unwrap(),
             Target::TcpHost {
                 host: "localhost".into(),
                 port: 5555,
@@ -498,11 +604,20 @@ mod tests {
             }
         );
         assert_eq!(
-            connect_addr("tcp://lo:6000;127.0.0.1:5555").unwrap(),
+            connect_addr("tcp://lo:6000;127.0.0.1:5555", false).unwrap(),
             Target::TcpHost {
                 host: "127.0.0.1".into(),
                 port: 5555,
                 source: Some(addr("127.0.0.1:6000")),
+            }
+        );
+        // With IPv6 the source is mapped, as the address it connects to is.
+        assert_eq!(
+            connect_addr("tcp://127.0.0.1:*;localhost:5555", true).unwrap(),
+            Target::TcpHost {
+                host: "localhost".into(),
+                port: 5555,
+                source: Some(addr("[::ffff:127.0.0.1]:0")),
             }
         );
         // A source is an address of our own: no host names, and a port.
@@ -512,7 +627,10 @@ mod tests {
             "tcp://;127.0.0.1:5555",
         ] {
             assert!(
-                matches!(connect_addr(endpoint), Err(Error::InvalidEndpoint(_))),
+                matches!(
+                    connect_addr(endpoint, false),
+                    Err(Error::InvalidEndpoint(_))
+                ),
                 "{endpoint}"
             );
         }
@@ -527,29 +645,38 @@ mod tests {
             "tcp://a!b:1",
         ] {
             assert!(
-                matches!(connect_addr(endpoint), Err(Error::InvalidEndpoint(_))),
+                matches!(
+                    connect_addr(endpoint, false),
+                    Err(Error::InvalidEndpoint(_))
+                ),
                 "{endpoint}"
             );
         }
-        assert!(connect_addr("tcp://under_score-1.example:1").is_ok());
+        assert!(connect_addr("tcp://under_score-1.example:1", false).is_ok());
     }
 
     #[test]
     fn binding_a_host_that_does_not_resolve_is_no_such_device() {
         for endpoint in ["tcp://no-such-host.invalid:5555", "tcp://:5"] {
             assert!(
-                matches!(bind_addr(endpoint), Err(Error::NoSuchDevice(_))),
+                matches!(bind_addr(endpoint, false), Err(Error::NoSuchDevice(_))),
                 "{endpoint}"
             );
         }
-        assert_eq!(bind_addr("tcp://localhost:7").unwrap(), addr("127.0.0.1:7"));
+        assert_eq!(
+            bind_addr("tcp://localhost:7", false).unwrap(),
+            addr("127.0.0.1:7")
+        );
     }
 
     #[test]
     fn connect_rejects_wildcards() {
         for endpoint in ["tcp://*:5555", "tcp://127.0.0.1:*"] {
             assert!(
-                matches!(connect_addr(endpoint), Err(Error::InvalidEndpoint(_))),
+                matches!(
+                    connect_addr(endpoint, false),
+                    Err(Error::InvalidEndpoint(_))
+                ),
                 "{endpoint}"
             );
         }
@@ -565,7 +692,7 @@ mod tests {
             "://x",
         ] {
             assert!(
-                matches!(bind_addr(endpoint), Err(Error::InvalidEndpoint(_))),
+                matches!(bind_addr(endpoint, false), Err(Error::InvalidEndpoint(_))),
                 "{endpoint}"
             );
         }
@@ -576,9 +703,9 @@ mod tests {
     fn an_ipc_path_must_fit_a_socket_address() {
         let ipc = |length| format!("ipc://{}", "x".repeat(length));
         for parse in [bind_target, connect_target] {
-            assert!(parse(&ipc(SUN_PATH - 1)).is_ok());
+            assert!(parse(&ipc(SUN_PATH - 1), false).is_ok());
             assert!(matches!(
-                parse(&ipc(SUN_PATH)),
+                parse(&ipc(SUN_PATH), false),
                 Err(Error::NameTooLong(endpoint)) if endpoint == ipc(SUN_PATH)
             ));
         }
@@ -589,9 +716,9 @@ mod tests {
     fn an_abstract_name_must_fit_a_socket_address_with_its_at_sign() {
         let name = |length| format!("ipc://@{}", "x".repeat(length));
         for parse in [bind_target, connect_target] {
-            assert!(parse(&name(SUN_PATH - 2)).is_ok());
+            assert!(parse(&name(SUN_PATH - 2), false).is_ok());
             assert!(matches!(
-                parse(&name(SUN_PATH - 1)),
+                parse(&name(SUN_PATH - 1), false),
                 Err(Error::NameTooLong(_))
             ));
         }
@@ -624,10 +751,14 @@ mod tests {
 
     #[test]
     fn inproc_endpoints() {
-        assert!(matches!(bind_target("inproc://work"), Ok(Target::Inproc(n)) if n == "work"));
-        assert!(matches!(connect_target("inproc://a/b"), Ok(Target::Inproc(n)) if n == "a/b"));
+        assert!(
+            matches!(bind_target("inproc://work", false), Ok(Target::Inproc(n)) if n == "work")
+        );
+        assert!(
+            matches!(connect_target("inproc://a/b", false), Ok(Target::Inproc(n)) if n == "a/b")
+        );
         assert!(matches!(
-            bind_target("inproc://"),
+            bind_target("inproc://", false),
             Err(Error::InvalidEndpoint(_))
         ));
         assert_eq!(Endpoint::Inproc("x".into()).to_string(), "inproc://x");
@@ -640,18 +771,21 @@ mod tests {
     #[test]
     fn ipc_endpoints() {
         assert!(
-            matches!(bind_target("ipc:///tmp/x"), Ok(Target::Ipc(p)) if p == std::path::Path::new("/tmp/x"))
+            matches!(bind_target("ipc:///tmp/x", false), Ok(Target::Ipc(p)) if p == std::path::Path::new("/tmp/x"))
         );
         assert!(
-            matches!(connect_target("ipc://rel/y"), Ok(Target::Ipc(p)) if p == std::path::Path::new("rel/y"))
+            matches!(connect_target("ipc://rel/y", false), Ok(Target::Ipc(p)) if p == std::path::Path::new("rel/y"))
         );
-        assert!(matches!(bind_target("ipc://*"), Ok(Target::IpcAnywhere)));
         assert!(matches!(
-            connect_target("ipc://*"),
+            bind_target("ipc://*", false),
+            Ok(Target::IpcAnywhere)
+        ));
+        assert!(matches!(
+            connect_target("ipc://*", false),
             Err(Error::InvalidEndpoint(_))
         ));
         assert!(matches!(
-            bind_target("ipc://"),
+            bind_target("ipc://", false),
             Err(Error::InvalidEndpoint(_))
         ));
         assert_eq!(Endpoint::Ipc("/tmp/x".into()).to_string(), "ipc:///tmp/x");
@@ -660,12 +794,18 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn abstract_ipc_endpoints() {
-        assert!(matches!(bind_target("ipc://@feed"), Ok(Target::IpcAbstract(n)) if n == "feed"));
-        assert!(matches!(connect_target("ipc://@a/b"), Ok(Target::IpcAbstract(n)) if n == "a/b"));
-        assert!(matches!(bind_target("ipc://@*"), Ok(Target::IpcAbstract(n)) if n == "*"));
-        assert!(matches!(connect_target("ipc://@*"), Ok(Target::IpcAbstract(n)) if n == "*"));
+        assert!(
+            matches!(bind_target("ipc://@feed", false), Ok(Target::IpcAbstract(n)) if n == "feed")
+        );
+        assert!(
+            matches!(connect_target("ipc://@a/b", false), Ok(Target::IpcAbstract(n)) if n == "a/b")
+        );
+        assert!(matches!(bind_target("ipc://@*", false), Ok(Target::IpcAbstract(n)) if n == "*"));
+        assert!(
+            matches!(connect_target("ipc://@*", false), Ok(Target::IpcAbstract(n)) if n == "*")
+        );
         assert!(matches!(
-            bind_target("ipc://@"),
+            bind_target("ipc://@", false),
             Err(Error::InvalidEndpoint(_))
         ));
         assert_eq!(
@@ -678,14 +818,14 @@ mod tests {
     #[test]
     fn at_names_are_paths_off_linux() {
         assert!(
-            matches!(bind_target("ipc://@feed"), Ok(Target::Ipc(p)) if p == std::path::Path::new("@feed"))
+            matches!(bind_target("ipc://@feed", false), Ok(Target::Ipc(p)) if p == std::path::Path::new("@feed"))
         );
     }
 
     #[test]
     fn other_transports_are_unsupported() {
         assert!(matches!(
-            bind_target("pgm://eth0;239.192.1.1:5555"),
+            bind_target("pgm://eth0;239.192.1.1:5555", false),
             Err(Error::UnsupportedTransport(t)) if t == "pgm"
         ));
     }

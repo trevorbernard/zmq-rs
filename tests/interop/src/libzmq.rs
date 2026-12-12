@@ -27,6 +27,7 @@ const ZMQ_MAXMSGSIZE: c_int = 22;
 const ZMQ_RCVTIMEO: c_int = 27;
 const ZMQ_IMMEDIATE: c_int = 39;
 const ZMQ_IPV6: c_int = 42;
+const ZMQ_LAST_ENDPOINT: c_int = 32;
 const ZMQ_PLAIN_SERVER: c_int = 44;
 const ZMQ_PLAIN_USERNAME: c_int = 45;
 const ZMQ_PLAIN_PASSWORD: c_int = 46;
@@ -55,7 +56,9 @@ const ZMQ_DONTWAIT: c_int = 1;
 /// [`Socket::set_bytes_option`]; those marked draft need a libzmq with
 /// drafts.
 pub mod option {
+    pub const IPV4ONLY: i32 = 31;
     pub const ROUTER_MANDATORY: i32 = 33;
+    pub const IPV6: i32 = 42;
     pub const XPUB_VERBOSE: i32 = 40;
     pub const REQ_CORRELATE: i32 = 52;
     pub const REQ_RELAXED: i32 = 53;
@@ -86,6 +89,7 @@ unsafe extern "C" {
     fn zmq_ctx_term(context: *mut c_void) -> c_int;
     fn zmq_ctx_shutdown(context: *mut c_void) -> c_int;
     fn zmq_ctx_set(context: *mut c_void, option: c_int, value: c_int) -> c_int;
+    fn zmq_ctx_get(context: *mut c_void, option: c_int) -> c_int;
     fn zmq_socket(context: *mut c_void, socket_type: c_int) -> *mut c_void;
     fn zmq_close(socket: *mut c_void) -> c_int;
     fn zmq_setsockopt(
@@ -240,6 +244,19 @@ impl Context {
         context
     }
 
+    /// `zmq_ctx_set` of `option`, one of [`option`]'s that a context has.
+    pub fn set(&self, option: i32, value: i32) {
+        // SAFETY: the context is live.
+        check(unsafe { zmq_ctx_set(self.0.0.as_ptr(), option, value) })
+            .unwrap_or_else(|err| panic!("zmq_ctx_set({option}, {value}): {err}"));
+    }
+
+    /// `zmq_ctx_get` of `option`.
+    pub fn get(&self, option: i32) -> i32 {
+        // SAFETY: the context is live.
+        unsafe { zmq_ctx_get(self.0.0.as_ptr(), option) }
+    }
+
     /// `zmq_ctx_shutdown`: every call on the context's sockets fails from
     /// now on.
     pub fn shutdown(&self) {
@@ -326,6 +343,58 @@ impl Socket {
     /// Sets `option`, one of [`option`]'s, to `value`.
     pub fn set_bytes_option(&self, option: i32, value: &[u8]) {
         self.set_bytes(option, value);
+    }
+
+    /// Sets `option` to `value`, or says why libzmq would not.
+    pub fn try_set(&self, option: i32, value: i32) -> io::Result<()> {
+        let value = value.to_ne_bytes();
+        // SAFETY: `value` is valid for its length for the call.
+        check(unsafe {
+            zmq_setsockopt(
+                self.raw.as_ptr(),
+                option,
+                value.as_ptr().cast(),
+                value.len(),
+            )
+        })
+        .map(drop)
+    }
+
+    /// `zmq_getsockopt` of `option`, one of [`option`]'s that is an int.
+    pub fn get(&self, option: i32) -> i32 {
+        let mut value: c_int = -1;
+        let mut len = size_of::<c_int>();
+        // SAFETY: `value` and `len` are valid for the call, and `len` is
+        // the size of `value`.
+        check(unsafe {
+            zmq_getsockopt(
+                self.raw.as_ptr(),
+                option,
+                (&raw mut value).cast(),
+                &raw mut len,
+            )
+        })
+        .unwrap_or_else(|err| panic!("zmq_getsockopt({option}): {err}"));
+        value
+    }
+
+    /// `ZMQ_LAST_ENDPOINT`: where the last bind or connect went, as
+    /// libzmq resolved it.
+    pub fn last_endpoint(&self) -> String {
+        let mut value = [0u8; 256];
+        let mut len = value.len();
+        // SAFETY: `value` is valid for `len` octets for the call.
+        check(unsafe {
+            zmq_getsockopt(
+                self.raw.as_ptr(),
+                ZMQ_LAST_ENDPOINT,
+                value.as_mut_ptr().cast(),
+                &raw mut len,
+            )
+        })
+        .unwrap_or_else(|err| panic!("zmq_getsockopt(ZMQ_LAST_ENDPOINT): {err}"));
+        // The length counts the zero that ends the string.
+        String::from_utf8_lossy(&value[..len.saturating_sub(1)]).into_owned()
     }
 
     /// How long `recv` waits before failing.

@@ -518,6 +518,7 @@ mod draft {
             let context = Context::new().unwrap();
             let theirs = link.theirs(Kind::Peer);
             let mut ours = context.socket::<Peer>().unwrap();
+            link.prepare(&mut ours);
             match link.binds {
                 Binds::Ours => {
                     let bound = ours.bind(link.wildcard()).unwrap();

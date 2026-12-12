@@ -39,13 +39,16 @@ fn expect_event(monitor: &mut Monitor, kind: EventKind, endpoint: &str) {
 }
 
 /// As libzmq's `test_monitor_versioned_basic`: a client and a server,
-/// each monitored, bounce a message and close.
-fn monitor_basic(bind: &str) {
+/// each monitored and with `ZMQ_IPV6` as `ipv6`, bounce a message and
+/// close.
+fn monitor_basic(bind: &str, ipv6: bool) {
     let bind = bind.to_owned();
     within(FIVE * 2, move || {
         let context = Context::new().unwrap();
         // libzmq closes them with zero linger.
-        let options = SocketOptions::new().linger(Linger::For(Duration::ZERO));
+        let options = SocketOptions::new()
+            .linger(Linger::For(Duration::ZERO))
+            .ipv6(ipv6);
         let mut client = context.socket_with::<Dealer>(options.clone()).unwrap();
         let mut server = context.socket_with::<Dealer>(options).unwrap();
         let mut client_monitor = client.monitor();
@@ -97,7 +100,7 @@ fn monitor_basic(bind: &str) {
 
 #[test]
 fn monitor_basic_tcp() {
-    monitor_basic(&free_endpoint());
+    monitor_basic(&free_endpoint(), false);
 }
 
 #[test]
@@ -106,11 +109,11 @@ fn monitor_versioned_basic_tcp_ipv6() {
         eprintln!("ipv6 is not available");
         return;
     }
-    monitor_basic(&format!("tcp://[::1]:{}", free_port().port()));
+    monitor_basic(&format!("tcp://[::1]:{}", free_port().port()), true);
 }
 
 #[cfg(unix)]
 #[test]
 fn monitor_versioned_basic_ipc() {
-    monitor_basic("ipc://*");
+    monitor_basic("ipc://*", false);
 }
