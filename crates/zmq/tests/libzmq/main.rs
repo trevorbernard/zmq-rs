@@ -26,6 +26,7 @@ mod inproc_connect;
 mod invalid_rep;
 mod ipc_wildcard;
 mod last_endpoint;
+mod many_sockets;
 mod metadata;
 mod mock_pub_sub;
 mod monitor;

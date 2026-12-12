@@ -98,16 +98,32 @@ impl Drop for SocketSlot {
 #[derive(Debug, Default)]
 struct Termination {
     terminated: AtomicBool,
-    /// One per live socket; a dropped socket's is pruned as others join.
-    watchers: Mutex<Vec<Weak<AtomicWaker>>>,
+    watchers: Mutex<Watchers>,
+}
+
+/// The sockets to wake at shutdown.
+#[derive(Debug, Default)]
+struct Watchers {
+    /// One per live socket, and those of dropped sockets not yet pruned.
+    list: Vec<Weak<AtomicWaker>>,
+    /// How long `list` gets before the dropped sockets' are pruned from
+    /// it: twice what the last pruning left, so that making a socket
+    /// costs the same however many are open.
+    prune_at: usize,
 }
 
 impl Termination {
+    /// The shortest list worth pruning.
+    const PRUNE_AT_LEAST: usize = 64;
+
     fn watch(&self) -> Arc<AtomicWaker> {
         let watcher = Arc::new(AtomicWaker::new());
         let mut watchers = self.watchers.lock().unwrap_or_else(PoisonError::into_inner);
-        watchers.retain(|watcher| watcher.strong_count() > 0);
-        watchers.push(Arc::downgrade(&watcher));
+        if watchers.list.len() >= watchers.prune_at {
+            watchers.list.retain(|watcher| watcher.strong_count() > 0);
+            watchers.prune_at = (watchers.list.len() * 2).max(Self::PRUNE_AT_LEAST);
+        }
+        watchers.list.push(Arc::downgrade(&watcher));
         watcher
     }
 
@@ -120,6 +136,7 @@ impl Termination {
             .watchers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .list
             .iter()
             .filter_map(Weak::upgrade)
             .collect();
@@ -1617,6 +1634,21 @@ mod tests {
 
     fn config(socket_type: SocketType) -> ConnectionConfig {
         ConnectionConfig::new(socket_type)
+    }
+
+    #[test]
+    fn the_watchers_of_dropped_sockets_are_pruned_and_the_rest_still_woken() {
+        let termination = Termination::default();
+        let (woken, waker) = crate::test_support::waker();
+        let kept = termination.watch();
+        kept.register(&waker);
+        for _ in 0..10_000 {
+            drop(termination.watch());
+        }
+        let listed = termination.watchers.lock().unwrap().list.len();
+        assert!(listed <= 2 * Termination::PRUNE_AT_LEAST, "{listed} listed");
+        termination.terminate();
+        assert_eq!(woken.0.load(Ordering::SeqCst), 1);
     }
 
     #[test]

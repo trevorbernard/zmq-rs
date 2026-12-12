@@ -23,7 +23,7 @@ comment names it and why: a copy of another test's body tells nothing.
 
 ## Not ported
 
-Of 139 tests, 84 are ported and these 55 are left out. Some of the
+Of 139 tests, 85 are ported and these 54 are left out. Some of the
 ported ones lack cases, for the same reasons: `poller`, `monitor`,
 `radio_dish` and `ctx_options`.
 
@@ -35,8 +35,8 @@ ported ones lack cases, for the same reasons: `poller`, `monitor`,
 | `zmq_ppoll` | `zmq_ppoll_fd`, `zmq_ppoll_signals` |
 | Draft sockets used from several threads | `thread_safe` |
 
-**Portable, and not ported yet:** `issue_566`, `sodium`, and five whose
-features zmq-rs has since gained: `many_sockets`, `system`, `setsockopt`,
+**Portable, and not ported yet:** `issue_566`, `sodium`, and four whose
+features zmq-rs has since gained: `system`, `setsockopt`,
 `capabilities` and `ancillaries`. `srcfd` asks the system about a raw
 descriptor, which needs `unsafe`; `tests/interop/tests/metadata.rs`
 covers it. `fork` and `ctx_destroy` are covered by tests of our own,
