@@ -1103,6 +1103,26 @@ impl<T: SocketType> Socket<T> {
         crate::Monitor::new(self.peers.monitor())
     }
 
+    /// A new monitor of only the kinds of event in `mask`, as the mask
+    /// libzmq's `zmq_socket_monitor` takes. A kind that is not asked for
+    /// takes no room in the monitor's queue, so that a busy socket's
+    /// connects and handshakes do not crowd out the events wanted.
+    ///
+    /// ```
+    /// use zmq::{Context, EventMask, Pull};
+    ///
+    /// let context = Context::new()?;
+    /// let mut pull = context.socket::<Pull>()?;
+    /// let mut failures = pull.monitor_of(EventMask::BIND_FAILED | EventMask::ACCEPT_FAILED);
+    /// pull.bind("tcp://127.0.0.1:*")?;
+    /// // Listening is not among them.
+    /// assert_eq!(failures.try_recv()?, None);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn monitor_of(&self, mask: crate::EventMask) -> crate::Monitor {
+        crate::Monitor::new(self.peers.monitor_of(mask))
+    }
+
     /// Binds `endpoint`, such as `tcp://*:5555`, `tcp://127.0.0.1:*`,
     /// `tcp://eth0:5555` (an interface), `ipc:///tmp/feed`, `ipc://*`, `ipc://@name` (Linux, Android) or
     /// `inproc://name`, and accepts peers on it. Returns where it is bound:

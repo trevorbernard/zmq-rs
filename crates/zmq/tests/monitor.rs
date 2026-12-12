@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use zmq::{
-    Context, Credential, Event, EventKind, HandshakeFailure, Monitor, PlainCredentials,
+    Context, Credential, Event, EventKind, EventMask, HandshakeFailure, Monitor, PlainCredentials,
     ProtocolErrorKind, Pull, Push, Reconnect, Security, SocketOptions,
 };
 use zmq_test_ports::{free_endpoint, free_port};
@@ -305,17 +305,142 @@ fn an_attempt_that_never_connects_closes_and_retries() {
             matches!(kind, EventKind::ConnectRetried { .. })
         }));
     }
-    // As libzmq reports them: neither `Connected` nor `Disconnected`.
-    assert_eq!(seen.len(), 6, "{seen:?}");
-    for pair in seen.as_chunks::<2>().0 {
+    // As libzmq reports them: under way, then neither `Connected` nor
+    // `Disconnected`.
+    assert_eq!(seen.len(), 9, "{seen:?}");
+    for attempt in seen.as_chunks::<3>().0 {
         assert!(
-            matches!(pair, [EventKind::Closed, EventKind::ConnectRetried { .. }]),
+            matches!(
+                attempt,
+                [
+                    EventKind::ConnectDelayed,
+                    EventKind::Closed,
+                    EventKind::ConnectRetried { .. }
+                ]
+            ),
             "{seen:?}"
         );
     }
 }
 
 /// Waits for `monitor` to report its socket gone, past any events.
+#[test]
+fn a_monitor_made_with_a_mask_hears_only_those_kinds() {
+    let context = Context::new().unwrap();
+    let mut pull = context.socket::<Pull>().unwrap();
+    let mut push = context.socket::<Push>().unwrap();
+    let mut masked = push.monitor_of(EventMask::HANDSHAKE_SUCCEEDED | EventMask::DISCONNECTED);
+    let mut all = push.monitor();
+    let bound = pull.bind(free_endpoint()).unwrap();
+    push.connect(&bound).unwrap();
+    expect(&mut all, |kind| *kind == EventKind::HandshakeSucceeded);
+    pull.unbind(&bound).unwrap();
+    expect(&mut all, |kind| *kind == EventKind::Disconnected);
+    let heard: Vec<EventKind> = std::iter::from_fn(|| masked.try_recv().unwrap())
+        .map(|event| event.kind)
+        .collect();
+    assert_eq!(
+        heard,
+        [EventKind::HandshakeSucceeded, EventKind::Disconnected]
+    );
+}
+
+/// A listener on every interface is bound at none a peer can be told
+/// of.
+#[test]
+fn an_accepted_connection_is_named_by_the_address_the_peer_came_to() {
+    let context = Context::new().unwrap();
+    let mut pull = context.socket::<Pull>().unwrap();
+    let mut push = context.socket::<Push>().unwrap();
+    let mut server = pull.monitor();
+    let mut client = push.monitor();
+    let bound = pull.bind("tcp://*:*").unwrap().to_string();
+    let port = bound.rsplit_once(':').unwrap().1;
+    let written = format!("tcp://localhost:{port}");
+    let came_to = format!("tcp://127.0.0.1:{port}");
+    push.connect(&written).unwrap();
+
+    let listening = expect(&mut server, |kind| *kind == EventKind::Listening);
+    assert_eq!(listening.endpoint, bound);
+    assert_eq!(
+        (listening.local.as_deref(), listening.remote),
+        (Some(&*bound), None)
+    );
+
+    let delayed = expect(&mut client, |kind| *kind == EventKind::ConnectDelayed);
+    assert_eq!(
+        (delayed.local, delayed.remote.as_deref()),
+        (None, Some(&*written))
+    );
+    let connected = expect(&mut client, |kind| *kind == EventKind::Connected);
+    assert_eq!(connected.endpoint, written);
+    assert_eq!(connected.remote.as_deref(), Some(&*written));
+    let own = connected.local.expect("the client's own address");
+    assert!(
+        own.starts_with("tcp://127.0.0.1:") && own != came_to,
+        "{own}"
+    );
+
+    for kind in [EventKind::Accepted, EventKind::HandshakeSucceeded] {
+        let event = expect(&mut server, |seen| *seen == kind);
+        assert_eq!(event.endpoint, came_to, "{kind:?}");
+        assert_eq!(event.local.as_deref(), Some(&*came_to), "{kind:?}");
+        assert_eq!(event.remote.as_deref(), Some(&*own), "{kind:?}");
+    }
+}
+
+/// What a connection no longer has is not said of its next attempt.
+#[test]
+fn a_retry_is_about_no_address_of_our_own() {
+    let context = Context::new().unwrap();
+    let mut pull = context.socket::<Pull>().unwrap();
+    let mut push = context
+        .socket_with::<Push>(SocketOptions::new().reconnect(Reconnect::Fixed {
+            interval: Duration::from_millis(10),
+        }))
+        .unwrap();
+    let mut monitor = push.monitor();
+    let bound = pull.bind(free_endpoint()).unwrap().to_string();
+    push.connect(&bound).unwrap();
+    expect(&mut monitor, |kind| *kind == EventKind::HandshakeSucceeded);
+    drop(pull);
+    let lost = expect(&mut monitor, |kind| *kind == EventKind::Disconnected);
+    assert!(lost.local.is_some(), "{lost:?}");
+    for _ in 0..2 {
+        let retried = expect(&mut monitor, |kind| {
+            matches!(kind, EventKind::ConnectRetried { .. })
+        });
+        assert_eq!(
+            (retried.local, retried.remote.as_deref()),
+            (None, Some(&*bound))
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wildcard_ipc_listener_whose_file_is_gone_fails_to_close() {
+    let gone = EventKind::CloseFailed(std::io::ErrorKind::NotFound);
+    let context = Context::new().unwrap();
+
+    let mut unbound = context.socket::<Pull>().unwrap();
+    let mut monitor = unbound.monitor();
+    let bound = unbound.bind("ipc://*").unwrap().to_string();
+    std::fs::remove_file(bound.strip_prefix("ipc://").unwrap()).unwrap();
+    unbound.unbind(&bound).unwrap();
+    let kinds = events_until(&mut monitor, |kind| *kind != EventKind::Listening);
+    assert_eq!(kinds, [EventKind::Listening, gone.clone()]);
+
+    // A socket that closes says the same of its listeners.
+    let mut closed = context.socket::<Pull>().unwrap();
+    let mut monitor = closed.monitor();
+    let bound = closed.bind("ipc://*").unwrap().to_string();
+    std::fs::remove_file(bound.strip_prefix("ipc://").unwrap()).unwrap();
+    drop(closed);
+    let kinds = events_until(&mut monitor, |kind| *kind != EventKind::Listening);
+    assert_eq!(kinds, [EventKind::Listening, gone]);
+}
+
 fn assert_closes(mut monitor: Monitor) {
     let started = Instant::now();
     while let Ok(event) = monitor.recv_timeout(FIVE) {

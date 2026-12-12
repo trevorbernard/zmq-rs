@@ -541,6 +541,11 @@ impl Peers {
         self.config.monitor.monitor()
     }
 
+    /// A new monitor of the kinds of event in `mask`, from now on.
+    pub fn monitor_of(&self, mask: crate::EventMask) -> crate::Monitor {
+        self.config.monitor.monitor_of(mask)
+    }
+
     /// How many peers the socket currently has.
     pub fn len(&self) -> usize {
         self.list.len()

@@ -131,15 +131,21 @@ fn libzmq_reports_closed_before_each_retry() {
             .during(MS(200))
             .into_iter()
             .map(|(event, _)| event)
-            .filter(|event| [libzmq::EVENT_CLOSED, libzmq::EVENT_CONNECT_RETRIED].contains(event))
             .collect();
-        assert!(events.len() >= 4, "{endpoint}: {events:?}");
-        for pair in events.as_chunks::<2>().0 {
-            assert_eq!(
-                *pair,
-                [libzmq::EVENT_CLOSED, libzmq::EVENT_CONNECT_RETRIED],
-                "{endpoint}: {events:?}"
-            );
+        // A `tcp` attempt is under way before it fails; an `ipc` one
+        // fails at once.
+        let attempt: &[u16] = if endpoint.starts_with("tcp://") {
+            &[
+                libzmq::EVENT_CONNECT_DELAYED,
+                libzmq::EVENT_CLOSED,
+                libzmq::EVENT_CONNECT_RETRIED,
+            ]
+        } else {
+            &[libzmq::EVENT_CLOSED, libzmq::EVENT_CONNECT_RETRIED]
+        };
+        assert!(events.len() >= 2 * attempt.len(), "{endpoint}: {events:?}");
+        for seen in events.chunks_exact(attempt.len()) {
+            assert_eq!(seen, attempt, "{endpoint}: {events:?}");
         }
     }
 }
@@ -155,12 +161,20 @@ fn we_report_closed_before_each_retry() {
             },
         );
         let events = our_events(&mut monitor, MS(200));
-        assert!(events.len() >= 4, "{endpoint}: {events:?}");
-        for pair in events.as_chunks::<2>().0 {
-            assert!(
-                matches!(pair, [EventKind::Closed, EventKind::ConnectRetried { .. }]),
-                "{endpoint}: {events:?}"
-            );
+        let tcp = endpoint.starts_with("tcp://");
+        let attempt = if tcp { 3 } else { 2 };
+        assert!(events.len() >= 2 * attempt, "{endpoint}: {events:?}");
+        for seen in events.chunks_exact(attempt) {
+            let as_libzmq = match seen {
+                [
+                    EventKind::ConnectDelayed,
+                    EventKind::Closed,
+                    EventKind::ConnectRetried { .. },
+                ] => tcp,
+                [EventKind::Closed, EventKind::ConnectRetried { .. }] => !tcp,
+                _ => false,
+            };
+            assert!(as_libzmq, "{endpoint}: {events:?}");
         }
     }
 }

@@ -245,7 +245,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_timers_*` (d) | | Exclusion |
 | `zmq_proxy`, `zmq_device` | `Proxy` | Same; Gap: a REP end, or one socket as both ends |
 | `zmq_proxy_steerable` | `ProxyControl` | Exception (API shape) |
-| `zmq_socket_monitor`, `zmq_socket_monitor_versioned` (d) | `Socket::monitor` | Exception (API shape); see [Monitor events](#monitor-events) |
+| `zmq_socket_monitor`, `zmq_socket_monitor_versioned` (d) | `Socket::monitor`, and `Socket::monitor_of` with a mask | Exception (API shape); see [Monitor events](#monitor-events) |
 | `zmq_socket_monitor_pipes_stats` (d) | | Gap |
 | `zmq_socket_get_peer_state` (d) | | Gap |
 | `zmq_z85_encode`, `zmq_z85_decode` | Keys only; the general codec is not exported by `zmq` | Gap |
@@ -259,16 +259,18 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 
 | libzmq | zmq-rs | Status |
 |---|---|---|
-| `CONNECTED`, `LISTENING`, `ACCEPTED`, `DISCONNECTED` | `Connected`, `Listening`, `Accepted`, `Disconnected` | Same |
+| `CONNECTED`, `LISTENING`, `ACCEPTED`, `DISCONNECTED` | `Connected`, `Listening`, `Accepted`, `Disconnected` | Same; Verified for which come, in which order, when a peer connects, a listener unbinds and the peer leaves, over `tcp` and `ipc` (`tests/interop/tests/monitor_events.rs`) |
 | `CONNECT_RETRIED` | `ConnectRetried` | Same |
 | `BIND_FAILED`, `ACCEPT_FAILED` | `BindFailed`, `AcceptFailed` | Same |
-| `CLOSED` | `Closed`, for a listener and for a failed connection attempt | Same; Verified for an attempt (`tests/interop/tests/reconnect.rs`) |
-| `CONNECT_DELAYED`, `CLOSE_FAILED` | | Gap |
+| `CLOSED` | `Closed`, for a listener and for a failed connection attempt | Same; Verified for an attempt (`tests/interop/tests/reconnect.rs`) and for a listener (`tests/interop/tests/monitor_events.rs`) |
+| `CONNECT_DELAYED` | `ConnectDelayed`, before `Connected` or `Closed` for every `tcp` attempt and for no `ipc` one | Same; Verified (`tests/interop/tests/monitor_events.rs`, `reconnect.rs`, `tcp_options.rs`) |
+| `CLOSE_FAILED` | `CloseFailed`, in place of `Closed`, for an `ipc://*` listener whose file or directory could not be removed | Same; Verified for a file that is gone, and for a named path, which reports `Closed` (`tests/interop/tests/monitor_events.rs`) |
 | `MONITOR_STOPPED` | `MonitorStopped`, as `recv`'s error | Same |
 | `HANDSHAKE_SUCCEEDED`, `HANDSHAKE_FAILED_NO_DETAIL`, `_PROTOCOL`, `_AUTH` | `HandshakeSucceeded`, `HandshakeFailed` | Same |
 | The `ZMQ_PROTOCOL_ERROR_*` codes | Five kinds: greeting, handshake, decode, CURVE, ZAP. A ZAP one holds an `InvalidZapReply`, which has each of libzmq's `ZMQ_PROTOCOL_ERROR_ZAP_*` | Gap for the others |
-| The mask of events asked for | Every event | Gap |
-| An event's local and remote address (d) | One endpoint | Gap |
+| The mask of events asked for | `Socket::monitor_of` with an `EventMask`; `Socket::monitor` asks for every event | Same; Verified (`tests/interop/tests/monitor_events.rs`) |
+| An event's endpoint: what was connected to, as written; a listener's; and for an accepted connection the address it was accepted at | `Event::endpoint` | Same; Verified, for a listener on every interface too (`tests/interop/tests/monitor_events.rs`) |
+| An event's local and remote address (d) | `Event::local`, `Event::remote`, on every event | Same; Verified (`tests/interop/tests/monitor_events.rs`) |
 | `PIPES_STATS` (d) | | Gap |
 | An event's file descriptor or errno | An `io::ErrorKind` for the two failures | N/A |
 

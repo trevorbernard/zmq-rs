@@ -3,8 +3,7 @@
 //! (zmq-rs's `set_reconnect_stop`, with the `draft` feature) ends the
 //! retrying.
 //!
-//! zmq-rs's monitor does not report `ZMQ_EVENT_CONNECT_DELAYED`, which is
-//! left out of the events expected. Where libzmq's test ends on a `CLOSED`,
+//! Where libzmq's test ends on a `CLOSED`,
 //! these also check that no retry follows.
 
 use std::time::Duration;
@@ -54,6 +53,7 @@ fn lose_the_publisher(context: &Context, sub: &mut Socket<Sub>, monitor: &mut Mo
     let endpoint = free_endpoint();
     let publisher = publisher(context, &endpoint);
     sub.connect(&endpoint).unwrap();
+    expect(monitor, EventKind::ConnectDelayed);
     expect(monitor, EventKind::Connected);
     expect(monitor, EventKind::HandshakeSucceeded);
     drop(publisher);
@@ -81,6 +81,7 @@ fn reconnect_success() {
     expect_nothing(&mut monitor, SETTLE);
 
     let _publisher = publisher(&context, &endpoint);
+    expect(&mut monitor, EventKind::ConnectDelayed);
     expect(&mut monitor, EventKind::Connected);
     expect(&mut monitor, EventKind::HandshakeSucceeded);
     expect_nothing(&mut monitor, SETTLE);
@@ -106,6 +107,7 @@ mod stop {
         let mut monitor = sub.monitor();
         lose_the_publisher(&context, &mut sub, &mut monitor);
         // The one retry is refused, and is the last.
+        expect(&mut monitor, EventKind::ConnectDelayed);
         expect(&mut monitor, EventKind::Closed);
         expect_nothing(&mut monitor, RETRIES);
     }
@@ -117,8 +119,10 @@ mod stop {
         let mut sub = context.socket_with::<Sub>(zero_linger()).unwrap();
         let mut monitor = sub.monitor();
         lose_the_publisher(&context, &mut sub, &mut monitor);
+        expect(&mut monitor, EventKind::ConnectDelayed);
         expect(&mut monitor, EventKind::Closed);
         expect_retry(&mut monitor);
+        expect(&mut monitor, EventKind::ConnectDelayed);
         expect(&mut monitor, EventKind::Closed);
         expect_retry(&mut monitor);
     }
@@ -137,6 +141,7 @@ mod stop {
         let mut monitor = sub.monitor();
         sub.connect(&endpoint).unwrap();
 
+        expect(&mut monitor, EventKind::ConnectDelayed);
         expect(&mut monitor, EventKind::Connected);
         expect(
             &mut monitor,
@@ -159,6 +164,7 @@ mod stop {
         let mut monitor = sub.monitor();
         sub.connect(&endpoint).unwrap();
 
+        expect(&mut monitor, EventKind::ConnectDelayed);
         expect(&mut monitor, EventKind::Connected);
         expect(
             &mut monitor,

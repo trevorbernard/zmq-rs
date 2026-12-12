@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use zmq::{Context, EventKind, Linger, Monitor, Push, Reconnect, SocketOptions};
+use zmq::{Context, Linger, Monitor, Push, Reconnect, SocketOptions};
 use zmq_interop::libzmq::{self, Kind, Socket, option};
 use zmq_test_ports::Unanswering;
 
@@ -70,40 +70,52 @@ fn our_push(
     (push, monitor)
 }
 
-/// Whether libzmq's monitor hears, within `window`, of the attempt being
-/// given up and of a retry to come, and when it heard the first. Its
-/// `CONNECT_DELAYED`, which we do not report, is left out.
-fn theirs_gave_up(monitor: &libzmq::Monitor, window: Duration) -> Option<Duration> {
-    let started = Instant::now();
-    let until = started + window;
-    let mut closed = None;
-    while let Some(left) = until.checked_duration_since(Instant::now()) {
-        match monitor.recv_timeout(left.max(Duration::from_millis(1))) {
-            Some((libzmq::EVENT_CONNECT_DELAYED, _)) => {}
-            Some((libzmq::EVENT_CLOSED, _)) if closed.is_none() => closed = Some(started.elapsed()),
-            Some((libzmq::EVENT_CONNECT_RETRIED, _)) if closed.is_some() => return closed,
-            Some(other) => panic!("libzmq reported {other:?}"),
-            None => break,
-        }
-    }
-    assert_eq!(closed, None, "given up and not retried");
-    None
+/// What became of one attempt to connect: the events up to the retry
+/// that ends it, as libzmq numbers them, or all that came within the
+/// window; and when it was given up, if it was.
+#[derive(Debug, PartialEq)]
+struct Attempt {
+    events: Vec<u16>,
+    given_up_after: Option<Duration>,
 }
 
-fn ours_gave_up(monitor: &mut Monitor, window: Duration) -> Option<Duration> {
-    let started = Instant::now();
-    let until = started + window;
-    let mut closed = None;
-    while let Some(left) = until.checked_duration_since(Instant::now()) {
-        match monitor.recv_timeout(left).unwrap().map(|event| event.kind) {
-            Some(EventKind::Closed) if closed.is_none() => closed = Some(started.elapsed()),
-            Some(EventKind::ConnectRetried { .. }) if closed.is_some() => return closed,
-            Some(other) => panic!("we reported {other:?}"),
-            None => break,
+impl Attempt {
+    fn of(mut next: impl FnMut(Duration) -> Option<u16>, window: Duration) -> Self {
+        let started = Instant::now();
+        let mut attempt = Self {
+            events: Vec::new(),
+            given_up_after: None,
+        };
+        while let Some(left) = window.checked_sub(started.elapsed()) {
+            let Some(event) = next(left.max(Duration::from_millis(1))) else {
+                break;
+            };
+            attempt.events.push(event);
+            match event {
+                libzmq::EVENT_CLOSED => attempt.given_up_after = Some(started.elapsed()),
+                libzmq::EVENT_CONNECT_RETRIED => break,
+                _ => {}
+            }
         }
+        attempt
     }
-    assert_eq!(closed, None, "given up and not retried");
-    None
+
+    fn theirs(monitor: &libzmq::Monitor, window: Duration) -> Self {
+        Self::of(
+            |left| monitor.recv_timeout(left).map(|(event, _)| event),
+            window,
+        )
+    }
+
+    fn ours(monitor: &mut Monitor, window: Duration) -> Self {
+        Self::of(
+            |left| {
+                let event = monitor.recv_timeout(left).unwrap()?;
+                Some(zmq_interop::event_number(&event.kind))
+            },
+            window,
+        )
+    }
 }
 
 #[test]
@@ -113,14 +125,32 @@ fn both_give_up_an_unanswered_connect_after_the_timeout() {
     };
     let endpoint = unanswering.endpoint();
     let (_theirs, their_monitor) = their_push(&endpoint, Some(TIMEOUT), None);
-    let theirs = theirs_gave_up(&their_monitor, Duration::from_secs(5)).expect("libzmq gives up");
+    let theirs = Attempt::theirs(&their_monitor, Duration::from_secs(5));
     let (_ours, mut our_monitor) = our_push(&endpoint, Some(TIMEOUT), None);
-    let ours = ours_gave_up(&mut our_monitor, Duration::from_secs(5)).expect("we give up");
-    for (who, after) in [("libzmq", theirs), ("we", ours)] {
+    let ours = Attempt::ours(&mut our_monitor, Duration::from_secs(5));
+    assert_eq!(ours.events, theirs.events);
+    assert_eq!(
+        theirs.events,
+        [
+            libzmq::EVENT_CONNECT_DELAYED,
+            libzmq::EVENT_CLOSED,
+            libzmq::EVENT_CONNECT_RETRIED
+        ]
+    );
+    for (who, attempt) in [("libzmq", theirs), ("we", ours)] {
+        let after = attempt.given_up_after.unwrap();
         assert!(
             (TIMEOUT..TIMEOUT * 3).contains(&after),
             "{who} gave up after {after:?}"
         );
+    }
+}
+
+/// Under way is all either says of it.
+fn left_to_the_system() -> Attempt {
+    Attempt {
+        events: vec![libzmq::EVENT_CONNECT_DELAYED],
+        given_up_after: None,
     }
 }
 
@@ -133,8 +163,10 @@ fn both_leave_an_unanswered_connect_to_the_system_without_a_timeout() {
     for timeout in [None, Some(Duration::ZERO)] {
         let (_theirs, their_monitor) = their_push(&endpoint, timeout, None);
         let (_ours, mut our_monitor) = our_push(&endpoint, timeout, None);
-        assert_eq!(theirs_gave_up(&their_monitor, WELL_PAST_THE_TIMEOUT), None);
-        assert_eq!(ours_gave_up(&mut our_monitor, WELL_PAST_THE_TIMEOUT), None);
+        let theirs = Attempt::theirs(&their_monitor, WELL_PAST_THE_TIMEOUT);
+        let ours = Attempt::ours(&mut our_monitor, WELL_PAST_THE_TIMEOUT);
+        assert_eq!(theirs, left_to_the_system());
+        assert_eq!(ours, left_to_the_system());
     }
 }
 
@@ -148,8 +180,10 @@ fn neither_times_a_connect_to_a_socks_proxy() {
     let endpoint = "tcp://127.0.0.1:5555";
     let (_theirs, their_monitor) = their_push(endpoint, Some(TIMEOUT), Some(&proxy));
     let (_ours, mut our_monitor) = our_push(endpoint, Some(TIMEOUT), Some(&proxy));
-    assert_eq!(theirs_gave_up(&their_monitor, WELL_PAST_THE_TIMEOUT), None);
-    assert_eq!(ours_gave_up(&mut our_monitor, WELL_PAST_THE_TIMEOUT), None);
+    let theirs = Attempt::theirs(&their_monitor, WELL_PAST_THE_TIMEOUT);
+    let ours = Attempt::ours(&mut our_monitor, WELL_PAST_THE_TIMEOUT);
+    assert_eq!(theirs, left_to_the_system());
+    assert_eq!(ours, left_to_the_system());
 }
 
 #[cfg(target_os = "linux")]

@@ -15,6 +15,28 @@ mod peer;
 
 pub use peer::{ConnectError, Peer, Security};
 
+/// The `ZMQ_EVENT_*` number libzmq gives the event that `kind` is.
+pub fn event_number(kind: &zmq::EventKind) -> u16 {
+    use zmq::{EventKind, HandshakeFailure};
+    match kind {
+        EventKind::Connected => 0x0001,
+        EventKind::ConnectDelayed => 0x0002,
+        EventKind::ConnectRetried { .. } => 0x0004,
+        EventKind::Listening => 0x0008,
+        EventKind::BindFailed(_) => 0x0010,
+        EventKind::Accepted => 0x0020,
+        EventKind::AcceptFailed(_) => 0x0040,
+        EventKind::Closed => 0x0080,
+        EventKind::CloseFailed(_) => 0x0100,
+        EventKind::Disconnected => 0x0200,
+        EventKind::HandshakeFailed(HandshakeFailure::NoDetail) => 0x0800,
+        EventKind::HandshakeSucceeded => 0x1000,
+        EventKind::HandshakeFailed(HandshakeFailure::Protocol(_)) => 0x2000,
+        EventKind::HandshakeFailed(HandshakeFailure::Authentication { .. }) => 0x4000,
+        other => panic!("no number for {other:?}"),
+    }
+}
+
 /// Set by the Nix dev shell and CI, which provide everything the tests
 /// need: a test that would skip fails instead.
 const STRICT: &str = "ZMQ_INTEROP_STRICT";

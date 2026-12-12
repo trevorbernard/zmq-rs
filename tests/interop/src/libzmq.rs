@@ -500,17 +500,64 @@ impl Socket {
     /// Every event libzmq reports about this socket from now on
     /// (`zmq_socket_monitor`).
     pub fn monitor(&self) -> Monitor {
+        self.monitor_events(0xFFFF)
+    }
+
+    /// The events in `mask`, of `ZMQ_EVENT_*` bits, that libzmq reports
+    /// about this socket from now on (`zmq_socket_monitor`).
+    pub fn monitor_events(&self, mask: u16) -> Monitor {
+        let (endpoint, c_endpoint) = Self::monitor_endpoint();
+        // SAFETY: the socket is live and `c_endpoint` a valid C string.
+        let rc = unsafe {
+            zmq_socket_monitor(self.raw.as_ptr(), c_endpoint.as_ptr(), c_int::from(mask))
+        };
+        check(rc).unwrap_or_else(|err| panic!("zmq_socket_monitor: {err}"));
+        Monitor(self.monitor_reader(&endpoint, &c_endpoint))
+    }
+
+    /// Every event libzmq reports about this socket from now on, as
+    /// its version 2 events, which name both ends
+    /// (`zmq_socket_monitor_versioned`). Needs a libzmq with drafts.
+    pub fn monitor_v2(&self) -> MonitorV2 {
+        let (endpoint, c_endpoint) = Self::monitor_endpoint();
+        // SAFETY: zmq_socket_monitor_versioned has this signature in
+        // zmq.h's draft API.
+        let monitor_versioned: unsafe extern "C" fn(
+            *mut c_void,
+            *const c_char,
+            u64,
+            c_int,
+            c_int,
+        ) -> c_int = unsafe { std::mem::transmute(draft_function("zmq_socket_monitor_versioned")) };
+        // SAFETY: the socket is live and `c_endpoint` a valid C string.
+        let rc = unsafe {
+            monitor_versioned(
+                self.raw.as_ptr(),
+                c_endpoint.as_ptr(),
+                0xFFFF,
+                2,
+                Kind::Pair as c_int,
+            )
+        };
+        check(rc).unwrap_or_else(|err| panic!("zmq_socket_monitor_versioned: {err}"));
+        MonitorV2(self.monitor_reader(&endpoint, &c_endpoint))
+    }
+
+    /// A new `inproc` endpoint for a monitor to publish at.
+    fn monitor_endpoint() -> (String, CString) {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let endpoint = format!("inproc://monitor-{}", NEXT.fetch_add(1, Ordering::Relaxed));
         let c_endpoint = CString::new(endpoint.as_str()).unwrap();
-        // SAFETY: the socket is live and `c_endpoint` a valid C string.
-        check(unsafe { zmq_socket_monitor(self.raw.as_ptr(), c_endpoint.as_ptr(), 0xFFFF) })
-            .unwrap_or_else(|err| panic!("zmq_socket_monitor: {err}"));
+        (endpoint, c_endpoint)
+    }
+
+    /// The PAIR that reads the monitor publishing at `endpoint`.
+    fn monitor_reader(&self, endpoint: &str, c_endpoint: &CString) -> Self {
         let pair = Self::in_context(&self._context, Kind::Pair);
         // SAFETY: the pair is live and `c_endpoint` a valid C string.
         check(unsafe { zmq_connect(pair.raw.as_ptr(), c_endpoint.as_ptr()) })
             .unwrap_or_else(|err| panic!("zmq_connect({endpoint}): {err}"));
-        Monitor(pair)
+        pair
     }
 
     /// Sets `ZMQ_HEARTBEAT_TTL` to `millis`, or says why libzmq would not.
@@ -886,6 +933,16 @@ impl Socket {
     }
 }
 
+/// libzmq's `ZMQ_EVENT_CONNECTED`.
+pub const EVENT_CONNECTED: u16 = 0x0001;
+/// libzmq's `ZMQ_EVENT_LISTENING`.
+pub const EVENT_LISTENING: u16 = 0x0008;
+/// libzmq's `ZMQ_EVENT_ACCEPTED`.
+pub const EVENT_ACCEPTED: u16 = 0x0020;
+/// libzmq's `ZMQ_EVENT_CLOSE_FAILED`, whose value is the `errno`.
+pub const EVENT_CLOSE_FAILED: u16 = 0x0100;
+/// libzmq's `ZMQ_EVENT_HANDSHAKE_SUCCEEDED`.
+pub const EVENT_HANDSHAKE_SUCCEEDED: u16 = 0x1000;
 /// libzmq's `ZMQ_EVENT_CONNECT_DELAYED`.
 pub const EVENT_CONNECT_DELAYED: u16 = 0x0002;
 /// libzmq's `ZMQ_EVENT_CONNECT_RETRIED`, whose value is the interval in
@@ -955,9 +1012,45 @@ impl Monitor {
         endpoints
     }
 
+    /// Every event that comes until `quiet` passes without one, with the
+    /// endpoint it names.
+    pub fn named_until_quiet(&self, quiet: Duration) -> Vec<(u16, String)> {
+        self.0.set_receive_timeout(quiet);
+        std::iter::from_fn(|| {
+            let frames = self.0.recv().ok()?;
+            let event = u16::from_ne_bytes(frames.first()?.get(..2)?.try_into().ok()?);
+            Some((event, String::from_utf8_lossy(frames.get(1)?).into_owned()))
+        })
+        .collect()
+    }
+
     /// Every event that comes until `quiet` passes without one.
     pub fn until_quiet(&self, quiet: Duration) -> Vec<(u16, u32)> {
         std::iter::from_fn(|| self.recv_timeout(quiet)).collect()
+    }
+}
+
+/// The version 2 events of a libzmq socket, from [`Socket::monitor_v2`].
+#[derive(Debug)]
+pub struct MonitorV2(Socket);
+
+impl MonitorV2 {
+    /// Every event that comes until `quiet` passes without one: its
+    /// `ZMQ_EVENT_*` number, and the local and the remote address it
+    /// names, either of which may be empty.
+    pub fn until_quiet(&self, quiet: Duration) -> Vec<(u16, String, String)> {
+        self.0.set_receive_timeout(quiet);
+        std::iter::from_fn(|| {
+            // The event, how many values, the values, then both ends.
+            let frames = self.0.recv().ok()?;
+            let event = u64::from_ne_bytes(frames.first()?.get(..8)?.try_into().ok()?);
+            let [.., local, remote] = &frames[..] else {
+                return None;
+            };
+            let text = |frame: &[u8]| String::from_utf8_lossy(frame).into_owned();
+            Some((u16::try_from(event).ok()?, text(local), text(remote)))
+        })
+        .collect()
     }
 }
 

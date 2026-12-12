@@ -26,6 +26,7 @@ use crate::accept_queue::{Accepted, Accepting, accept_queue};
 use crate::io_thread::{
     ConnectPipes, ConnectRequest, IoCommand, IoThread, ListenRequest, SessionPipes,
 };
+use crate::monitor::Ends;
 #[cfg(unix)]
 use crate::transport::set_backlog;
 use crate::transport::{Address, IpcCleanup, StreamListener, TcpTuning, listen_tcp};
@@ -879,7 +880,7 @@ fn reported<T>(result: io::Result<T>, config: &ConnectionConfig, endpoint: &str)
     result.inspect_err(|err| {
         config
             .monitor
-            .emit(endpoint, EventKind::BindFailed(err.kind()));
+            .emit(Ends::bound(endpoint), EventKind::BindFailed(err.kind()));
     })
 }
 
@@ -1070,7 +1071,9 @@ impl Context {
         mut config: ConnectionConfig,
     ) -> (Accepted, mpsc::Receiver<()>) {
         config.zap_handler = self.zap_handler();
-        config.monitor.emit(&endpoint, EventKind::Listening);
+        config
+            .monitor
+            .emit(Ends::bound(&endpoint), EventKind::Listening);
         let (writer, connections) = accept_queue(config.socket_type);
         let (closing, closed) = mpsc::channel();
         self.io_thread()

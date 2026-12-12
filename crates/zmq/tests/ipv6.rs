@@ -4,7 +4,9 @@
 use std::net::TcpListener;
 use std::time::Duration;
 
-use zmq::{Context, Error, EventKind, Linger, Message, Pull, Push, Socket, SocketOptions};
+use zmq::{
+    Context, Error, EventKind, EventMask, Linger, Message, Pull, Push, Socket, SocketOptions,
+};
 use zmq_test_ports::free_port;
 
 const FIVE: Duration = Duration::from_secs(5);
@@ -141,7 +143,7 @@ fn an_ipv4_address_is_mapped_into_ipv6_with_the_option() {
 
     for client_ipv6 in [false, true] {
         let mut push = context.socket_with::<Push>(options(client_ipv6)).unwrap();
-        let mut monitor = push.monitor();
+        let mut monitor = push.monitor_of(EventMask::CONNECTED);
         push.connect(&written).unwrap();
         push.try_send("hello").unwrap();
         assert_eq!(peer_address(&mut pull), "::ffff:127.0.0.1");

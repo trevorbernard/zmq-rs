@@ -135,10 +135,6 @@ pub struct TcpTuning {
 }
 
 impl TcpTuning {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
     /// Sets the type of service, on a socket of either family: one of the
     /// two options fails on each, as libzmq expects of the IPv6 one.
     fn set_type_of_service(&self, socket: &socket2::Socket) {
@@ -265,29 +261,28 @@ pub(crate) fn set_backlog(listener: &impl std::os::fd::AsFd, backlog: u32) -> io
 /// if given, as libzmq does for `tcp://source;host:port`: reusing the
 /// address, so that one source port can reach several servers. Where the
 /// system has no IPv6, an IPv6 `addr` gives way to what `ipv4` returns.
+/// Returns whether the connect is still under way, which libzmq
+/// reports.
 fn connect_tcp(
     source: Option<SocketAddr>,
     addr: SocketAddr,
     ipv4: impl FnOnce() -> io::Result<SocketAddr>,
     tuning: &TcpTuning,
-) -> io::Result<TcpStream> {
-    if source.is_none() && tuning.is_default() {
-        return mio::net::TcpStream::connect(addr).map(Into::into);
-    }
+) -> io::Result<(TcpStream, bool)> {
     let (socket, addr) = downgrading(addr, ipv4, |addr| tcp_socket(addr, tuning))?;
     if let Some(source) = source {
         socket.set_reuse_address(true)?;
         socket.bind(&of_family(source, addr).into())?;
     }
-    match socket.connect(&addr.into()) {
-        Ok(()) => {}
-        Err(err) if in_progress(&err) => {}
+    let delayed = match socket.connect(&addr.into()) {
+        Ok(()) => false,
+        Err(err) if in_progress(&err) => true,
         Err(err) => return Err(err),
-    }
+    };
     let stream = std::net::TcpStream::from(socket);
     #[cfg(not(unix))]
     let stream = mio::net::TcpStream::from_std(stream);
-    Ok(stream)
+    Ok((stream, delayed))
 }
 
 /// `source` for a socket of `addr`'s family. The two differ where an IPv6
@@ -320,6 +315,13 @@ fn in_progress(err: &io::Error) -> bool {
 #[cfg(not(unix))]
 #[derive(Debug)]
 pub(crate) enum IpcCleanup {}
+
+#[cfg(not(unix))]
+impl IpcCleanup {
+    pub(crate) fn remove(&mut self) -> io::Result<()> {
+        match *self {}
+    }
+}
 
 /// Where a connecting session connects, and reconnects.
 #[derive(Debug, Clone)]
@@ -395,6 +397,15 @@ pub(crate) enum Stream {
     Unix(UnixStream),
 }
 
+/// A stream that [`Stream::connect`] started connecting.
+#[derive(Debug)]
+pub(crate) struct Connecting {
+    pub(crate) stream: Stream,
+    /// Whether the connect did not complete at once, as a `tcp` one
+    /// never does: libzmq's `ZMQ_EVENT_CONNECT_DELAYED`.
+    pub(crate) delayed: bool,
+}
+
 /// A listening socket.
 #[derive(Debug)]
 pub(crate) enum StreamListener {
@@ -417,23 +428,31 @@ macro_rules! delegate {
 impl Stream {
     /// Starts a non-blocking connection to `address`, a TCP one tuned
     /// first.
-    pub(crate) fn connect(address: &Address, tuning: &TcpTuning) -> io::Result<Self> {
+    pub(crate) fn connect(address: &Address, tuning: &TcpTuning) -> io::Result<Connecting> {
+        let tcp = |(stream, delayed)| Connecting {
+            stream: Self::Tcp(stream),
+            delayed,
+        };
+        #[cfg(unix)]
+        let unix = |stream: mio::net::UnixStream| Connecting {
+            stream: Self::Unix(stream.into()),
+            delayed: false,
+        };
         match address {
             Address::Tcp(addr) => {
                 let ipv4 = || resolve_tcp(&addr.ip().to_string(), addr.port(), false);
-                connect_tcp(None, *addr, ipv4, tuning).map(Self::Tcp)
+                connect_tcp(None, *addr, ipv4, tuning).map(tcp)
             }
             Address::TcpHost { host, port, source } => {
                 let addr = resolve_tcp(host, *port, tuning.ipv6)?;
                 let ipv4 = || resolve_tcp(host, *port, false);
-                connect_tcp(*source, addr, ipv4, tuning).map(Self::Tcp)
+                connect_tcp(*source, addr, ipv4, tuning).map(tcp)
             }
             #[cfg(unix)]
-            Address::Ipc(path) => mio::net::UnixStream::connect(path).map(|s| Self::Unix(s.into())),
+            Address::Ipc(path) => mio::net::UnixStream::connect(path).map(unix),
             #[cfg(any(target_os = "linux", target_os = "android"))]
             Address::IpcAbstract(name) => {
-                mio::net::UnixStream::connect_addr(&ipc::abstract_addr(name)?)
-                    .map(|s| Self::Unix(s.into()))
+                mio::net::UnixStream::connect_addr(&ipc::abstract_addr(name)?).map(unix)
             }
         }
     }
@@ -533,6 +552,21 @@ impl Stream {
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let _ = tuning;
+    }
+
+    /// Our end and the peer's as libzmq's monitor names them: a TCP
+    /// address as an endpoint, and `ipc://` for an `ipc` stream, whose
+    /// ends have no name of their own. `None` for an address the system
+    /// will not tell.
+    pub(crate) fn ends(&self) -> (Option<String>, Option<String>) {
+        match self {
+            Self::Tcp(stream) => {
+                let endpoint = |addr: io::Result<SocketAddr>| Some(format!("tcp://{}", addr.ok()?));
+                (endpoint(stream.local_addr()), endpoint(stream.peer_addr()))
+            }
+            #[cfg(unix)]
+            Self::Unix(_) => (Some("ipc://".to_owned()), Some("ipc://".to_owned())),
+        }
     }
 
     /// The peer's address as ZAP reports it: its IP for TCP, and empty for
@@ -686,18 +720,37 @@ mod ipc {
         /// The file's device and inode when we created it.
         identity: (u64, u64),
         temp_dir: Option<PathBuf>,
+        /// Whether [`remove`](Self::remove) has run.
+        removed: bool,
+    }
+
+    impl IpcCleanup {
+        /// Removes the file, and the directory of a wildcard bind, once.
+        /// Fails only for a wildcard bind, whose file or directory could
+        /// not be removed: libzmq reports that, and nothing for a file it
+        /// was given the path of.
+        pub(crate) fn remove(&mut self) -> io::Result<()> {
+            if std::mem::replace(&mut self.removed, true) {
+                return Ok(());
+            }
+            let file = match fs::symlink_metadata(&self.path) {
+                Ok(metadata) if (metadata.dev(), metadata.ino()) == self.identity => {
+                    fs::remove_file(&self.path)
+                }
+                Ok(_) => Ok(()),
+                Err(err) => Err(err),
+            };
+            let Some(dir) = &self.temp_dir else {
+                return Ok(());
+            };
+            let dir = fs::remove_dir(dir);
+            file.and(dir)
+        }
     }
 
     impl Drop for IpcCleanup {
         fn drop(&mut self) {
-            if fs::symlink_metadata(&self.path)
-                .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == self.identity)
-            {
-                let _ = fs::remove_file(&self.path);
-            }
-            if let Some(dir) = &self.temp_dir {
-                let _ = fs::remove_dir(dir);
-            }
+            let _ = self.remove();
         }
     }
 
@@ -725,6 +778,7 @@ mod ipc {
             path: path.to_owned(),
             identity: (metadata.dev(), metadata.ino()),
             temp_dir: None,
+            removed: false,
         };
         Ok((listener, cleanup))
     }
@@ -940,7 +994,7 @@ mod tests {
                 ipv6,
                 ..TcpTuning::default()
             };
-            let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap() else {
+            let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap().stream else {
                 unreachable!()
             };
             let (_accepted, peer) = listener.accept().unwrap();
@@ -979,8 +1033,8 @@ mod tests {
     fn a_refused_connection_fails_as_refused_whenever_it_is_asked_about() {
         let addr = zmq_test_ports::free_port();
         for attempt in 0..200 {
-            let err = match connect_tcp(None, addr, no_ipv4, &TcpTuning::default()).map(Stream::Tcp)
-            {
+            let connecting = connect_tcp(None, addr, no_ipv4, &TcpTuning::default());
+            let err = match connecting.map(|(stream, _)| Stream::Tcp(stream)) {
                 Err(err) => err,
                 Ok(stream) => loop {
                     match stream.finish_connect() {
@@ -1046,7 +1100,7 @@ mod tests {
         assert_eq!(socket2::SockRef::from(&listener).tos_v4().unwrap(), 0x28);
 
         let address = Address::Tcp(listener.local_addr().unwrap());
-        let Stream::Tcp(tcp) = Stream::connect(&address, &serviced(0x58)).unwrap() else {
+        let Stream::Tcp(tcp) = Stream::connect(&address, &serviced(0x58)).unwrap().stream else {
             unreachable!("made as TCP");
         };
         assert_eq!(socket2::SockRef::from(&tcp).tos_v4().unwrap(), 0x58);
@@ -1094,7 +1148,7 @@ mod tests {
         );
 
         let address = Address::Tcp(listener.local_addr().unwrap());
-        let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap() else {
+        let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap().stream else {
             unreachable!("made as TCP");
         };
         assert_eq!(
@@ -1142,7 +1196,7 @@ mod tests {
             let listener =
                 listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100).unwrap();
             let address = Address::Tcp(listener.local_addr().unwrap());
-            let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap() else {
+            let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap().stream else {
                 unreachable!("made as TCP");
             };
             let (listener, tcp) = (
@@ -1177,7 +1231,7 @@ mod tests {
         let listener = listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100).unwrap();
         assert_eq!(socket2::SockRef::from(&listener).priority().unwrap(), 6);
         let address = Address::Tcp(listener.local_addr().unwrap());
-        let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap() else {
+        let Stream::Tcp(tcp) = Stream::connect(&address, &tuning).unwrap().stream else {
             unreachable!("made as TCP");
         };
         assert_eq!(socket2::SockRef::from(&tcp).priority().unwrap(), 6);
@@ -1219,7 +1273,7 @@ mod tests {
         };
         let listener = listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100).unwrap();
         let address = Address::Tcp(listener.local_addr().unwrap());
-        let stream = Stream::connect(&address, &tuning).unwrap();
+        let stream = Stream::connect(&address, &tuning).unwrap().stream;
         let Stream::Tcp(tcp) = &stream else {
             unreachable!("made as TCP");
         };
@@ -1232,7 +1286,9 @@ mod tests {
 
         // Zero and none both leave the system's.
         for none in [Some(Duration::ZERO), None] {
-            let stream = Stream::connect(&address, &TcpTuning::default()).unwrap();
+            let stream = Stream::connect(&address, &TcpTuning::default())
+                .unwrap()
+                .stream;
             let Stream::Tcp(tcp) = &stream else {
                 unreachable!("made as TCP");
             };
@@ -1258,5 +1314,88 @@ mod tests {
         let socket = socket2::SockRef::from(tcp);
         assert!(socket.tcp_nodelay().unwrap());
         assert!(!socket.keepalive().unwrap());
+    }
+
+    #[test]
+    fn a_tcp_connect_is_under_way_and_its_ends_are_both_addresses() {
+        let tuning = TcpTuning::default();
+        let listener = listen_tcp("127.0.0.1:0".parse().unwrap(), no_ipv4, &tuning, 100).unwrap();
+        let server = listener.local_addr().unwrap();
+        let Connecting { stream, delayed } =
+            Stream::connect(&Address::Tcp(server), &tuning).unwrap();
+        assert!(delayed);
+        let accepted = loop {
+            match listener.accept() {
+                Ok((accepted, _)) => break Stream::Tcp(accepted.into()),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(err) => panic!("{err}"),
+            }
+        };
+        let server = format!("tcp://{server}");
+        let client = stream.ends().0.expect("the client's own address");
+        assert_ne!(client, server);
+        assert_eq!(stream.ends(), (Some(client.clone()), Some(server.clone())));
+        assert_eq!(accepted.ends(), (Some(server), Some(client)));
+    }
+
+    #[test]
+    fn an_ipc_connect_is_made_at_once_and_its_ends_have_no_name() {
+        let (_listener, _cleanup, path) = ipc::bind_ipc_anywhere().unwrap();
+        let Connecting { stream, delayed } =
+            Stream::connect(&Address::Ipc(path), &TcpTuning::default()).unwrap();
+        assert!(!delayed);
+        let nameless = Some("ipc://".to_owned());
+        assert_eq!(stream.ends(), (nameless.clone(), nameless));
+    }
+
+    #[test]
+    fn a_wildcard_bind_s_file_and_directory_are_removed_once() {
+        let (_listener, mut cleanup, path) = ipc::bind_ipc_anywhere().unwrap();
+        let dir = path.parent().unwrap().to_owned();
+        assert!(cleanup.remove().is_ok());
+        assert!(!dir.exists());
+        // Something else at the path now is not ours to remove.
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        assert!(cleanup.remove().is_ok());
+        drop(cleanup);
+        assert!(path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// libzmq's `ZMQ_EVENT_CLOSE_FAILED` is this error.
+    #[test]
+    fn a_wildcard_bind_whose_file_is_gone_fails_to_be_removed() {
+        let (_listener, mut cleanup, path) = ipc::bind_ipc_anywhere().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let err = cleanup.remove().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        // The directory made for it goes all the same.
+        assert!(!path.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn a_wildcard_bind_whose_directory_is_not_empty_fails_to_be_removed() {
+        let (_listener, mut cleanup, path) = ipc::bind_ipc_anywhere().unwrap();
+        let dir = path.parent().unwrap().to_owned();
+        std::fs::write(dir.join("other"), b"").unwrap();
+        assert!(cleanup.remove().is_err());
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file at a path we were given is not reported, as libzmq leaves
+    /// it.
+    #[test]
+    fn a_named_bind_whose_file_is_gone_is_removed_without_complaint() {
+        let dir = std::env::temp_dir().join(format!("zmq-core-gone-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("socket");
+        let (_listener, mut cleanup) = ipc::bind_ipc(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(cleanup.remove().is_ok());
+        std::fs::remove_dir(&dir).unwrap();
     }
 }

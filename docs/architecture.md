@@ -347,9 +347,20 @@ too.
   events, then drops new ones, as libzmq's monitor socket does at its
   default HWM. A sink with no monitors costs one uncontended lock per
   event.
-- Not reported: libzmq's `CONNECT_DELAYED` (every connect is non-blocking
-  here), `CLOSE_FAILED`, and anything for `inproc`, which has no
-  listeners, streams or handshakes.
+- `Socket::monitor_of` takes an `EventMask`, as libzmq's
+  `zmq_socket_monitor` takes its events: the sink keeps each monitor's
+  mask and queues an event only to those that asked for its kind.
+- An event has libzmq's one endpoint and its version 2 events' `local`
+  and `remote` (`monitor.rs`'s `Ends`). A session learns its own address
+  from `Stream::ends` when it connects, and an accepted one both ends
+  when it is accepted: it is named by the address it was accepted at,
+  which for a listener on every interface is not the bound endpoint.
+- `ConnectDelayed` comes from `Stream::connect`, which says whether the
+  connect is still under way: always for `tcp`, never for `ipc`.
+  `CloseFailed` comes from `IpcCleanup::remove`, which fails only for an
+  `ipc://*` bind.
+- Not reported: anything for `inproc`, which has no listeners, streams
+  or handshakes.
 
 ## Proxy
 

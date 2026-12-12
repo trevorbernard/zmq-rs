@@ -5,6 +5,7 @@
 use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
+use std::ops::BitOr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -20,10 +21,24 @@ const MONITOR_HWM: NonZeroUsize = NonZeroUsize::new(1000).unwrap();
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Event {
-    /// The endpoint it concerns, as an endpoint string: what the socket
-    /// connected to, or the bound endpoint for listeners and the
-    /// connections they accepted.
+    /// The endpoint it concerns, as libzmq's `zmq_socket_monitor` names
+    /// it: what the socket connected to, as it was written; the bound
+    /// endpoint for a listener; and for a connection a listener accepted,
+    /// the address it was accepted at, which for a listener on every
+    /// interface is the one the peer came to. It is [`remote`](Self::remote)
+    /// for what the socket connected to and [`local`](Self::local)
+    /// otherwise.
     pub endpoint: String,
+    /// Our end, as the version 2 events of libzmq's
+    /// `zmq_socket_monitor_versioned`, a draft, have it: a listener's
+    /// endpoint, or a connection's own address, such as
+    /// `tcp://127.0.0.1:49152`. `None` for a connection not made yet. An
+    /// `ipc` connection we made has no name: `ipc://`.
+    pub local: Option<String>,
+    /// The peer's end, as those events have it: what the socket
+    /// connected to, or the address an accepted peer came from. `None`
+    /// for a listener. An `ipc` peer has no name: `ipc://`.
+    pub remote: Option<String>,
     pub kind: EventKind,
 }
 
@@ -40,9 +55,18 @@ pub enum EventKind {
     Accepted,
     /// A listener failed to accept a connection.
     AcceptFailed(io::ErrorKind),
+    /// A listener closed and what it left could not be removed: the
+    /// file of an `ipc://*` bind, or the directory made for it, as
+    /// libzmq's `ZMQ_EVENT_CLOSE_FAILED`. It comes in place of `Closed`.
+    CloseFailed(io::ErrorKind),
     /// A listener closed, or a connection attempt failed and its socket
     /// closed, as libzmq's `ZMQ_EVENT_CLOSED` reports both.
     Closed,
+    /// A connection attempt is under way: `Connected` follows, or
+    /// `Closed` if it fails. Every `tcp` attempt reports it, as in
+    /// libzmq, whose connect never completes at once; an `ipc` one does
+    /// not.
+    ConnectDelayed,
     /// A connection the socket made is up; its handshake follows.
     Connected,
     /// A connection attempt failed or a connection broke, and the next
@@ -54,6 +78,145 @@ pub enum EventKind {
     HandshakeFailed(HandshakeFailure),
     /// A connection that was up has ended.
     Disconnected,
+}
+
+impl EventKind {
+    /// The one bit of an [`EventMask`] that asks for this kind of event.
+    pub fn mask(&self) -> EventMask {
+        match self {
+            Self::Connected => EventMask::CONNECTED,
+            Self::ConnectDelayed => EventMask::CONNECT_DELAYED,
+            Self::ConnectRetried { .. } => EventMask::CONNECT_RETRIED,
+            Self::Listening => EventMask::LISTENING,
+            Self::BindFailed(_) => EventMask::BIND_FAILED,
+            Self::Accepted => EventMask::ACCEPTED,
+            Self::AcceptFailed(_) => EventMask::ACCEPT_FAILED,
+            Self::Closed => EventMask::CLOSED,
+            Self::CloseFailed(_) => EventMask::CLOSE_FAILED,
+            Self::Disconnected => EventMask::DISCONNECTED,
+            Self::HandshakeSucceeded => EventMask::HANDSHAKE_SUCCEEDED,
+            Self::HandshakeFailed(HandshakeFailure::NoDetail) => {
+                EventMask::HANDSHAKE_FAILED_NO_DETAIL
+            }
+            Self::HandshakeFailed(HandshakeFailure::Protocol(_)) => {
+                EventMask::HANDSHAKE_FAILED_PROTOCOL
+            }
+            Self::HandshakeFailed(HandshakeFailure::Authentication { .. }) => {
+                EventMask::HANDSHAKE_FAILED_AUTH
+            }
+        }
+    }
+}
+
+/// Which kinds of event a monitor is told of, as the mask libzmq's
+/// `zmq_socket_monitor` takes: kinds are joined with `|`, and each has
+/// the bit of its `ZMQ_EVENT_*`. A kind that is not asked for takes no
+/// room in the monitor's queue.
+///
+/// ```
+/// use zmq_core::{EventKind, EventMask};
+///
+/// let mask = EventMask::CONNECTED | EventMask::DISCONNECTED;
+/// assert!(mask.contains(EventKind::Disconnected.mask()));
+/// assert!(!mask.contains(EventKind::Accepted.mask()));
+/// assert!(EventMask::ALL.contains(mask));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EventMask(u16);
+
+impl EventMask {
+    /// [`EventKind::Connected`].
+    pub const CONNECTED: Self = Self(0x0001);
+    /// [`EventKind::ConnectDelayed`].
+    pub const CONNECT_DELAYED: Self = Self(0x0002);
+    /// [`EventKind::ConnectRetried`].
+    pub const CONNECT_RETRIED: Self = Self(0x0004);
+    /// [`EventKind::Listening`].
+    pub const LISTENING: Self = Self(0x0008);
+    /// [`EventKind::BindFailed`].
+    pub const BIND_FAILED: Self = Self(0x0010);
+    /// [`EventKind::Accepted`].
+    pub const ACCEPTED: Self = Self(0x0020);
+    /// [`EventKind::AcceptFailed`].
+    pub const ACCEPT_FAILED: Self = Self(0x0040);
+    /// [`EventKind::Closed`].
+    pub const CLOSED: Self = Self(0x0080);
+    /// [`EventKind::CloseFailed`].
+    pub const CLOSE_FAILED: Self = Self(0x0100);
+    /// [`EventKind::Disconnected`].
+    pub const DISCONNECTED: Self = Self(0x0200);
+    /// [`EventKind::HandshakeFailed`] with [`HandshakeFailure::NoDetail`].
+    pub const HANDSHAKE_FAILED_NO_DETAIL: Self = Self(0x0800);
+    /// [`EventKind::HandshakeSucceeded`].
+    pub const HANDSHAKE_SUCCEEDED: Self = Self(0x1000);
+    /// [`EventKind::HandshakeFailed`] with [`HandshakeFailure::Protocol`].
+    pub const HANDSHAKE_FAILED_PROTOCOL: Self = Self(0x2000);
+    /// [`EventKind::HandshakeFailed`] with
+    /// [`HandshakeFailure::Authentication`].
+    pub const HANDSHAKE_FAILED_AUTH: Self = Self(0x4000);
+    /// Every kind, libzmq's `ZMQ_EVENT_ALL`.
+    pub const ALL: Self = Self(0xFFFF);
+
+    /// Whether every kind in `other` is asked for.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl BitOr for EventMask {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// The two ends an event is about, as libzmq's `endpoint_uri_pair_t`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Ends<'a> {
+    local: Option<&'a str>,
+    remote: Option<&'a str>,
+    /// Whether the local end names the event, and not the remote one.
+    bound: bool,
+}
+
+impl<'a> Ends<'a> {
+    /// A listener bound at `endpoint`.
+    pub(crate) fn bound(endpoint: &'a str) -> Self {
+        Self {
+            local: Some(endpoint),
+            remote: None,
+            bound: true,
+        }
+    }
+
+    /// A connection to `endpoint` that is not made yet, or no longer.
+    pub(crate) fn connecting(endpoint: &'a str) -> Self {
+        Self {
+            local: None,
+            remote: Some(endpoint),
+            bound: false,
+        }
+    }
+
+    /// A connection made to `endpoint` from the address `local`.
+    pub(crate) fn connected(local: &'a str, endpoint: &'a str) -> Self {
+        Self {
+            local: Some(local),
+            remote: Some(endpoint),
+            bound: false,
+        }
+    }
+
+    /// A connection accepted at the address `local` from `remote`.
+    pub(crate) fn accepted(local: &'a str, remote: &'a str) -> Self {
+        Self {
+            local: Some(local),
+            remote: Some(remote),
+            bound: true,
+        }
+    }
 }
 
 /// Why a handshake failed.
@@ -149,12 +312,18 @@ impl std::error::Error for ProtocolError {
 /// sessions. Cloning shares it.
 #[derive(Clone, Default)]
 pub struct MonitorSink {
-    monitors: Arc<Mutex<Vec<Writer<Event>>>>,
+    monitors: Arc<Mutex<Vec<Asked>>>,
+}
+
+/// The writing end of a [`Monitor`], and the kinds it asked for.
+struct Asked {
+    mask: EventMask,
+    events: Writer<Event>,
 }
 
 /// Receives a socket's events from the moment it is made. Each monitor
-/// hears every event; one that falls 1000 events behind misses new ones
-/// until it catches up, as libzmq's does.
+/// hears every event of the kinds it asked for; one that falls 1000
+/// events behind misses new ones until it catches up, as libzmq's does.
 ///
 /// It receives as a socket does: `None` when nothing is waiting or the
 /// timeout ran out, and an error, [`MonitorStopped`], when nothing ever
@@ -167,31 +336,47 @@ pub struct Monitor {
 impl MonitorSink {
     /// A new monitor of everything reported here from now on.
     pub fn monitor(&self) -> Monitor {
+        self.monitor_of(EventMask::ALL)
+    }
+
+    /// A new monitor of the kinds of event in `mask` reported here from
+    /// now on.
+    pub fn monitor_of(&self, mask: EventMask) -> Monitor {
         let (writer, events) = pipe(Hwm::Messages(MONITOR_HWM));
-        self.lock().push(writer);
+        self.lock().push(Asked {
+            mask,
+            events: writer,
+        });
         Monitor { events }
     }
 
-    /// Reports an event to every monitor, forgetting monitors that are
-    /// gone. Costs a lock and nothing more while nobody monitors.
-    pub(crate) fn emit(&self, endpoint: &str, kind: EventKind) {
+    /// Reports an event to every monitor that asked for its kind,
+    /// forgetting monitors that are gone. Costs a lock and nothing more
+    /// while nobody monitors.
+    pub(crate) fn emit(&self, ends: Ends<'_>, kind: EventKind) {
         let mut monitors = self.lock();
         if monitors.is_empty() {
             return;
         }
-        monitors.retain(|monitor| !monitor.is_closed());
+        monitors.retain(|monitor| !monitor.events.is_closed());
+        let asked = kind.mask();
+        let endpoint = if ends.bound { ends.local } else { ends.remote };
         let event = Event {
-            endpoint: endpoint.to_owned(),
+            endpoint: endpoint.unwrap_or_default().to_owned(),
+            local: ends.local.map(str::to_owned),
+            remote: ends.remote.map(str::to_owned),
             kind,
         };
         for monitor in monitors.iter_mut() {
-            let _ = monitor.try_send(event.clone());
+            if monitor.mask.contains(asked) {
+                let _ = monitor.events.try_send(event.clone());
+            }
         }
     }
 
     /// Ignores poisoning: a panic mid-`retain` or mid-send can at worst
     /// leave a closed monitor in the list, which the next `emit` drops.
-    fn lock(&self) -> MutexGuard<'_, Vec<Writer<Event>>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<Asked>> {
         self.monitors.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -266,7 +451,7 @@ mod tests {
         let sink = MonitorSink::default();
         let mut monitor = sink.monitor();
         assert_eq!(monitor.try_recv(), Ok(None));
-        sink.emit("tcp://127.0.0.1:1", EventKind::Closed);
+        sink.emit(Ends::bound("tcp://127.0.0.1:1"), EventKind::Closed);
         drop(sink);
         assert!(matches!(monitor.try_recv(), Ok(Some(_))));
         assert_eq!(monitor.try_recv(), Err(MonitorStopped));
@@ -286,7 +471,7 @@ mod tests {
         let sink = MonitorSink::default();
         let mut monitor = sink.monitor();
         for _ in 0..3 {
-            sink.emit("tcp://127.0.0.1:1", EventKind::Closed);
+            sink.emit(Ends::bound("tcp://127.0.0.1:1"), EventKind::Closed);
         }
         drop(sink);
         let (_, waker) = crate::test_support::waker();
@@ -303,5 +488,127 @@ mod tests {
             let next = std::pin::pin!(monitor.recv_async());
             assert_eq!(next.poll(&mut cx), Poll::Ready(Err(MonitorStopped)));
         }
+    }
+
+    fn heard(monitor: &mut Monitor) -> Vec<Event> {
+        std::iter::from_fn(|| monitor.try_recv().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_monitor_is_told_only_of_the_kinds_in_its_mask() {
+        let sink = MonitorSink::default();
+        let mut all = sink.monitor();
+        let mut some = sink.monitor_of(EventMask::CLOSED | EventMask::LISTENING);
+        let mut none = sink.monitor_of(EventMask::CONNECT_DELAYED);
+        let kinds = [EventKind::Listening, EventKind::Accepted, EventKind::Closed];
+        for kind in &kinds {
+            sink.emit(Ends::bound("tcp://127.0.0.1:1"), kind.clone());
+        }
+        let kinds_of = |monitor: &mut Monitor| -> Vec<EventKind> {
+            heard(monitor).into_iter().map(|event| event.kind).collect()
+        };
+        assert_eq!(kinds_of(&mut all), kinds);
+        assert_eq!(
+            kinds_of(&mut some),
+            [EventKind::Listening, EventKind::Closed]
+        );
+        assert_eq!(kinds_of(&mut none), []);
+    }
+
+    #[test]
+    fn each_kind_has_the_bit_of_libzmq_s_event() {
+        let not_found = io::ErrorKind::NotFound;
+        let protocol = ProtocolError(ProtocolDetail::Greeting(GreetingError::LegacyPeerRefused));
+        let bits = [
+            (EventKind::Connected, 0x0001),
+            (EventKind::ConnectDelayed, 0x0002),
+            (
+                EventKind::ConnectRetried {
+                    interval: Duration::ZERO,
+                },
+                0x0004,
+            ),
+            (EventKind::Listening, 0x0008),
+            (EventKind::BindFailed(not_found), 0x0010),
+            (EventKind::Accepted, 0x0020),
+            (EventKind::AcceptFailed(not_found), 0x0040),
+            (EventKind::Closed, 0x0080),
+            (EventKind::CloseFailed(not_found), 0x0100),
+            (EventKind::Disconnected, 0x0200),
+            (
+                EventKind::HandshakeFailed(HandshakeFailure::NoDetail),
+                0x0800,
+            ),
+            (EventKind::HandshakeSucceeded, 0x1000),
+            (
+                EventKind::HandshakeFailed(HandshakeFailure::Protocol(protocol)),
+                0x2000,
+            ),
+            (
+                EventKind::HandshakeFailed(HandshakeFailure::Authentication { status: 400 }),
+                0x4000,
+            ),
+        ];
+        for (kind, bit) in bits {
+            assert_eq!(kind.mask(), EventMask(bit), "{kind:?}");
+            assert!(EventMask::ALL.contains(kind.mask()), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_mask_holds_what_it_was_joined_from_and_no_more() {
+        let mask = EventMask::CONNECTED | EventMask::CLOSED;
+        assert!(mask.contains(EventMask::CONNECTED));
+        assert!(mask.contains(EventMask::CLOSED));
+        assert!(mask.contains(mask));
+        assert!(!mask.contains(EventMask::ACCEPTED));
+        assert!(!mask.contains(EventMask::CONNECTED | EventMask::ACCEPTED));
+        assert!(!EventMask::CONNECTED.contains(mask));
+    }
+
+    /// As libzmq's version 1 event names one of its version 2 event's two.
+    #[test]
+    fn an_event_is_named_by_its_listener_s_end_or_by_what_it_connected_to() {
+        let sink = MonitorSink::default();
+        let mut monitor = sink.monitor();
+        sink.emit(Ends::bound("tcp://0.0.0.0:1"), EventKind::Listening);
+        sink.emit(
+            Ends::accepted("tcp://127.0.0.1:1", "tcp://127.0.0.1:2"),
+            EventKind::Accepted,
+        );
+        sink.emit(
+            Ends::connecting("tcp://localhost:1"),
+            EventKind::ConnectDelayed,
+        );
+        sink.emit(
+            Ends::connected("tcp://127.0.0.1:2", "tcp://localhost:1"),
+            EventKind::Connected,
+        );
+        let named: Vec<_> = heard(&mut monitor)
+            .into_iter()
+            .map(|event| (event.endpoint, event.local, event.remote))
+            .collect();
+        let end = |end: &str| Some(end.to_owned());
+        assert_eq!(
+            named,
+            [
+                ("tcp://0.0.0.0:1".to_owned(), end("tcp://0.0.0.0:1"), None),
+                (
+                    "tcp://127.0.0.1:1".to_owned(),
+                    end("tcp://127.0.0.1:1"),
+                    end("tcp://127.0.0.1:2")
+                ),
+                (
+                    "tcp://localhost:1".to_owned(),
+                    None,
+                    end("tcp://localhost:1")
+                ),
+                (
+                    "tcp://localhost:1".to_owned(),
+                    end("tcp://127.0.0.1:2"),
+                    end("tcp://localhost:1")
+                ),
+            ]
+        );
     }
 }

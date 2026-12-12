@@ -19,9 +19,10 @@ use zmtp::Message;
 use crate::accept_queue::Accepting;
 use crate::context::{PeerSlot, message_pipe};
 use crate::engine::{Engine, EngineError, Pipes};
+use crate::monitor::Ends;
 use crate::reconnect::Retry;
 use crate::socks::SocksClient;
-use crate::transport::{Address, IpcCleanup, Stream, StreamListener};
+use crate::transport::{Address, Connecting, IpcCleanup, Stream, StreamListener};
 use crate::{Connection, ConnectionConfig, EventKind, HandshakeFailure, Inbound, Linger, Topics};
 
 /// Token of the waker that reports commands and pipe wakeups.
@@ -293,12 +294,9 @@ impl EventLoop {
             Some(Some(earlier)) => Some(deadline.map_or(earlier, |deadline| deadline.min(earlier))),
             _ => deadline,
         };
-        for (_, mut entry) in self.listeners.drain() {
-            let _ = self.poll.registry().deregister(&mut entry.listener);
-            entry
-                .config
-                .monitor
-                .emit(&entry.endpoint, EventKind::Closed);
+        let listeners: Vec<_> = self.listeners.drain().map(|(_, entry)| entry).collect();
+        for entry in listeners {
+            self.close_listener(entry);
         }
         let now = Instant::now();
         let mut due = Vec::with_capacity(self.sessions.len());
@@ -378,6 +376,20 @@ impl EventLoop {
         Some(id)
     }
 
+    /// Stops listening. What an `ipc` listener leaves behind is removed
+    /// here, so that monitors hear whether it could be.
+    fn close_listener(&self, mut entry: ListenerEntry) {
+        let _ = self.poll.registry().deregister(&mut entry.listener);
+        let kind = match entry.cleanup.as_mut().map(IpcCleanup::remove) {
+            Some(Err(err)) => EventKind::CloseFailed(err.kind()),
+            _ => EventKind::Closed,
+        };
+        entry
+            .config
+            .monitor
+            .emit(Ends::bound(&entry.endpoint), kind);
+    }
+
     fn listen(&mut self, request: ListenRequest) -> Option<usize> {
         let ListenRequest {
             mut listener,
@@ -397,8 +409,10 @@ impl EventLoop {
             // listening: say why it closes at once.
             config
                 .monitor
-                .emit(&endpoint, EventKind::BindFailed(err.kind()));
-            config.monitor.emit(&endpoint, EventKind::Closed);
+                .emit(Ends::bound(&endpoint), EventKind::BindFailed(err.kind()));
+            config
+                .monitor
+                .emit(Ends::bound(&endpoint), EventKind::Closed);
             return None;
         }
         let waker = self.token_waker(id);
@@ -406,7 +420,7 @@ impl EventLoop {
             listener,
             config,
             connections,
-            _cleanup: cleanup,
+            cleanup,
             endpoint,
             task_waker: Waker::from(waker.clone()),
             waker,
@@ -445,6 +459,7 @@ impl EventLoop {
             subscriptions: Topics::default(),
             immediate: None,
             endpoint,
+            other_end: None,
             progress: Progress::default(),
             task_waker: Waker::from(waker.clone()),
             waker,
@@ -465,12 +480,24 @@ impl EventLoop {
             .as_ref()
             .and_then(|proxy| Some((proxy, address.through(proxy)?)));
         let Some((proxy, (proxy_address, host, port))) = proxied else {
-            let stream = Stream::connect(address, &config.tcp).ok()?;
+            let Connecting { stream, delayed } = Stream::connect(address, &config.tcp).ok()?;
+            self.report_delayed(id, delayed, config);
             return self.start_engine(id, stream, config, None);
         };
         let socks = SocksClient::new(proxy, &host, port).ok()?;
-        let stream = Stream::connect(&proxy_address, &config.tcp).ok()?;
+        let Connecting { stream, delayed } = Stream::connect(&proxy_address, &config.tcp).ok()?;
+        self.report_delayed(id, delayed, config);
         self.start_engine(id, stream, config, Some(socks))
+    }
+
+    /// Tells monitors of a connect that did not complete at once.
+    fn report_delayed(&self, id: usize, delayed: bool, config: &ConnectionConfig) {
+        if delayed && let Some(session) = self.sessions.get(&id) {
+            config.monitor.emit(
+                Ends::connecting(&session.endpoint),
+                EventKind::ConnectDelayed,
+            );
+        }
     }
 
     fn start_engine(
@@ -607,9 +634,10 @@ impl EventLoop {
             // reports closing. A `tcp` attempt that gets no further than
             // this never had one.
             if !matches!(address, Address::Tcp(_) | Address::TcpHost { .. }) {
-                config
-                    .monitor
-                    .emit(&self.sessions[&id].endpoint, EventKind::Closed);
+                config.monitor.emit(
+                    Ends::connecting(&self.sessions[&id].endpoint),
+                    EventKind::Closed,
+                );
             }
             self.retry_later(id);
             return false;
@@ -692,7 +720,7 @@ impl EventLoop {
         match retry {
             Some((delay, at)) => {
                 session.config.monitor.emit(
-                    &session.endpoint,
+                    Ends::connecting(&session.endpoint),
                     EventKind::ConnectRetried { interval: delay },
                 );
                 session.reconnect_at = Some(at);
@@ -717,12 +745,8 @@ impl EventLoop {
         let mut cx = Context::from_waker(&entry.task_waker);
         if entry.connections.poll_closed(&mut cx).is_ready() {
             // The Listener was dropped: stop listening.
-            if let Some(mut entry) = self.listeners.remove(&id) {
-                let _ = self.poll.registry().deregister(&mut entry.listener);
-                entry
-                    .config
-                    .monitor
-                    .emit(&entry.endpoint, EventKind::Closed);
+            if let Some(entry) = self.listeners.remove(&id) {
+                self.close_listener(entry);
             }
             return;
         }
@@ -733,8 +757,19 @@ impl EventLoop {
         loop {
             match entry.listener.accept() {
                 Ok(stream) => {
-                    config.monitor.emit(&endpoint, EventKind::Accepted);
-                    accepted.push(stream);
+                    // A TCP connection is named by the address it was
+                    // accepted at, which a listener on every interface
+                    // does not have; an `ipc` one by its listener's.
+                    let (local, remote) = stream.ends();
+                    let local = match (&stream, local) {
+                        (Stream::Tcp(_), Some(local)) => local,
+                        _ => endpoint.clone(),
+                    };
+                    let remote = remote.unwrap_or_default();
+                    config
+                        .monitor
+                        .emit(Ends::accepted(&local, &remote), EventKind::Accepted);
+                    accepted.push((stream, local, remote));
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
@@ -744,7 +779,7 @@ impl EventLoop {
                 Err(err) => {
                     config
                         .monitor
-                        .emit(&endpoint, EventKind::AcceptFailed(err.kind()));
+                        .emit(Ends::bound(&endpoint), EventKind::AcceptFailed(err.kind()));
                     failed = true;
                     break;
                 }
@@ -754,23 +789,26 @@ impl EventLoop {
             self.timers
                 .push(Reverse((Instant::now() + ACCEPT_RETRY, id)));
         }
-        for stream in accepted {
+        for (stream, local, remote) in accepted {
             let (connection, pipes) = SessionPipes::new(&config);
             let origin = Origin::Accepted(Some(Delivery {
                 listener: id,
                 connection,
             }));
-            match self.add_session(
-                origin,
-                Some(stream),
-                config.clone(),
-                pipes,
-                endpoint.clone(),
-            ) {
-                Some(session) => self.drive_session(session),
+            let session =
+                self.add_session(origin, Some(stream), config.clone(), pipes, local.clone());
+            match session {
+                Some(id) => {
+                    if let Some(session) = self.sessions.get_mut(&id) {
+                        session.other_end = Some(remote);
+                    }
+                    self.drive_session(id);
+                }
                 // Registering its stream failed: the connection the monitor
                 // saw accepted is gone.
-                None => config.monitor.emit(&endpoint, EventKind::Disconnected),
+                None => config
+                    .monitor
+                    .emit(Ends::accepted(&local, &remote), EventKind::Disconnected),
             }
         }
     }
@@ -799,8 +837,13 @@ struct Session {
     subscriptions: Topics,
     /// Set for `ZMQ_IMMEDIATE` connections.
     immediate: Option<Immediate>,
-    /// What monitor events call this connection.
+    /// What monitor events call this connection: what we connected to, or
+    /// the address a peer was accepted at.
     endpoint: String,
+    /// The address at the other end of `endpoint`, once there is one:
+    /// ours for a connection we made, while it is up, and the peer's for
+    /// one accepted.
+    other_end: Option<String>,
     /// How far the current engine has got, as monitors have been told.
     progress: Progress,
     waker: Arc<TokenWaker>,
@@ -872,6 +915,17 @@ struct Delivery {
 }
 
 impl Session {
+    /// The two ends, for a monitor event.
+    fn ends(&self) -> Ends<'_> {
+        match (&self.origin, &self.other_end) {
+            (Origin::Connect(_), Some(local)) => Ends::connected(local, &self.endpoint),
+            (Origin::Connect(_), None) => Ends::connecting(&self.endpoint),
+            (Origin::Accepted(_), remote) => {
+                Ends::accepted(&self.endpoint, remote.as_deref().unwrap_or_default())
+            }
+        }
+    }
+
     /// Replaces the pipes with new ones for the next connection, closing
     /// those the socket holds.
     fn renew_pipes(&mut self) {
@@ -911,22 +965,29 @@ impl Session {
         let Some(engine) = &mut self.engine else {
             return;
         };
+        let connected = !self.progress.connected && engine.is_connected();
+        let established = !self.progress.established && engine.is_established();
+        let refused = engine.take_refusal();
+        let connecting = matches!(self.origin, Origin::Connect(_));
+        if connected && connecting {
+            self.other_end = engine.stream().ends().0;
+        }
         let monitor = &self.config.monitor;
-        if !self.progress.connected && engine.is_connected() {
+        if connected {
             self.progress.connected = true;
             self.retry.reset();
             // Accepted connections were reported by their listener.
-            if matches!(self.origin, Origin::Connect(_)) {
-                monitor.emit(&self.endpoint, EventKind::Connected);
+            if connecting {
+                monitor.emit(self.ends(), EventKind::Connected);
             }
         }
-        if !self.progress.established && engine.is_established() {
+        if established {
             self.progress.established = true;
-            monitor.emit(&self.endpoint, EventKind::HandshakeSucceeded);
+            monitor.emit(self.ends(), EventKind::HandshakeSucceeded);
         }
-        if engine.take_refusal() {
+        if refused {
             monitor.emit(
-                &self.endpoint,
+                self.ends(),
                 EventKind::HandshakeFailed(HandshakeFailure::NoDetail),
             );
         }
@@ -959,17 +1020,17 @@ impl Session {
             // The attempt's socket closes, which libzmq reports before any
             // retry.
             if matches!(self.origin, Origin::Connect(_)) {
-                monitor.emit(&self.endpoint, EventKind::Closed);
+                monitor.emit(self.ends(), EventKind::Closed);
             }
             return;
         }
         if !progress.established {
             monitor.emit(
-                &self.endpoint,
+                self.ends(),
                 EventKind::HandshakeFailed(err.handshake_failure()),
             );
         }
-        monitor.emit(&self.endpoint, EventKind::Disconnected);
+        monitor.emit(self.ends(), EventKind::Disconnected);
         // A ROUTER told of disconnections hears of this one after
         // everything the peer sent, as libzmq's engine pushes an empty
         // message on an error past the handshake.
@@ -987,6 +1048,10 @@ impl Session {
             if !farewell.is_empty() {
                 let _ = self.inbound.force_send(Message::new(farewell.clone()));
             }
+        }
+        // What follows is about a connection yet to be made.
+        if matches!(self.origin, Origin::Connect(_)) {
+            self.other_end = None;
         }
     }
 
@@ -1011,8 +1076,8 @@ struct ListenerEntry {
     listener: StreamListener,
     config: ConnectionConfig,
     connections: Accepting,
-    /// Dropped with the entry, removing an `ipc://` socket's file.
-    _cleanup: Option<IpcCleanup>,
+    /// Removes an `ipc://` socket's file when the listener closes.
+    cleanup: Option<IpcCleanup>,
     /// The bound endpoint, for monitor events.
     endpoint: String,
     waker: Arc<TokenWaker>,

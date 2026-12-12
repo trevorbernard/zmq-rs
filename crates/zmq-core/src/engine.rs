@@ -1382,7 +1382,7 @@ mod tests {
         let mut config = ConnectionConfig::new(SocketType::Push);
         config.tcp.max_retransmit = Some(limit);
         let address = Address::Tcp(listener.local_addr().unwrap());
-        let stream = Stream::connect(&address, &config.tcp).unwrap();
+        let stream = Stream::connect(&address, &config.tcp).unwrap().stream;
         let mut engine = Engine::new(stream, config, None);
         let set = |engine: &mut Engine| {
             let Stream::Tcp(tcp) = engine.stream() else {

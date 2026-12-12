@@ -10,11 +10,8 @@
 //! and the `test_monitor_versioned_stats_*` cases, as it has no
 //! `ZMQ_EVENT_PIPES_STATS`; and `test_monitor_versioned_basic_tcp_ipv4`,
 //! which here would be `monitor_basic_tcp` again, as zmq-rs has one version
-//! of events. An event carries one endpoint where libzmq's
-//! version 2 events carry a local and a remote address: the connecting
-//! socket's events name what it connected to, and the listening socket's
-//! name where it is bound.
-
+//! of events, which carry both the one endpoint of libzmq's version 1
+//! events and the local and remote addresses of its version 2 events.
 use std::net::TcpListener;
 use std::time::Duration;
 
@@ -32,16 +29,19 @@ fn next_event(monitor: &mut Monitor) -> Option<Event> {
     }
 }
 
-fn expect_event(monitor: &mut Monitor, kind: EventKind, endpoint: &str) {
+/// As libzmq's `expect_monitor_event_v2`: the next event, of `kind`,
+/// about `local` and `remote`.
+fn expect_event(monitor: &mut Monitor, kind: EventKind, local: Option<&str>, remote: Option<&str>) {
     let event = next_event(monitor).expect("the monitor is still running");
     assert_eq!(event.kind, kind);
-    assert_eq!(event.endpoint, endpoint);
+    assert_eq!(event.local.as_deref(), local, "{event:?}");
+    assert_eq!(event.remote.as_deref(), remote, "{event:?}");
 }
 
 /// As libzmq's `test_monitor_versioned_basic`: a client and a server,
 /// each monitored and with `ZMQ_IPV6` as `ipv6`, bounce a message and
-/// close.
-fn monitor_basic(bind: &str, ipv6: bool) {
+/// close. A client's own address starts with `prefix`.
+fn monitor_basic(bind: &str, prefix: &'static str, ipv6: bool) {
     let bind = bind.to_owned();
     within(FIVE * 2, move || {
         let context = Context::new().unwrap();
@@ -60,11 +60,25 @@ fn monitor_basic(bind: &str, ipv6: bool) {
         drop(client);
         drop(server);
 
-        expect_event(&mut client_monitor, EventKind::Connected, &endpoint);
+        let mut event = next_event(&mut client_monitor).expect("an event");
+        if event.kind == EventKind::ConnectDelayed {
+            assert_eq!(
+                (event.local.as_deref(), event.remote.as_deref()),
+                (None, Some(&*endpoint))
+            );
+            event = next_event(&mut client_monitor).expect("an event");
+        }
+        assert_eq!(event.kind, EventKind::Connected);
+        assert_eq!(event.endpoint, endpoint);
+        assert_eq!(event.remote.as_deref(), Some(&*endpoint));
+        let client = event.local.expect("the client's own address");
+        assert!(client.starts_with(prefix), "{client}");
+        assert_ne!(client, endpoint);
         expect_event(
             &mut client_monitor,
             EventKind::HandshakeSucceeded,
-            &endpoint,
+            Some(&client),
+            Some(&endpoint),
         );
         // The server may close first; the client then sees the connection
         // break before its own close ends its retries.
@@ -79,12 +93,23 @@ fn monitor_basic(bind: &str, ipv6: bool) {
             }
         }
 
-        expect_event(&mut server_monitor, EventKind::Listening, &endpoint);
-        expect_event(&mut server_monitor, EventKind::Accepted, &endpoint);
+        expect_event(
+            &mut server_monitor,
+            EventKind::Listening,
+            Some(&endpoint),
+            None,
+        );
+        expect_event(
+            &mut server_monitor,
+            EventKind::Accepted,
+            Some(&endpoint),
+            Some(&client),
+        );
         expect_event(
             &mut server_monitor,
             EventKind::HandshakeSucceeded,
-            &endpoint,
+            Some(&endpoint),
+            Some(&client),
         );
         // Then the listener closing and the connection ending, in either
         // order, as the server may see the client close first.
@@ -100,7 +125,7 @@ fn monitor_basic(bind: &str, ipv6: bool) {
 
 #[test]
 fn monitor_basic_tcp() {
-    monitor_basic(&free_endpoint(), false);
+    monitor_basic(&free_endpoint(), "tcp://127.0.0.1:", false);
 }
 
 #[test]
@@ -109,11 +134,16 @@ fn monitor_versioned_basic_tcp_ipv6() {
         eprintln!("ipv6 is not available");
         return;
     }
-    monitor_basic(&format!("tcp://[::1]:{}", free_port().port()), true);
+    monitor_basic(
+        &format!("tcp://[::1]:{}", free_port().port()),
+        "tcp://[::1]:",
+        true,
+    );
 }
 
 #[cfg(unix)]
 #[test]
 fn monitor_versioned_basic_ipc() {
-    monitor_basic("ipc://*", false);
+    // An `ipc` client's end has no name of its own.
+    monitor_basic("ipc://*", "ipc://", false);
 }

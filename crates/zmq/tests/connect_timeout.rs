@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use zmq::{Context, EventKind, Linger, Monitor, Push, Reconnect, Socket, SocketOptions};
+use zmq::{Context, EventKind, EventMask, Linger, Monitor, Push, Reconnect, Socket, SocketOptions};
 use zmq_test_ports::Unanswering;
 
 const TIMEOUT: Duration = Duration::from_millis(150);
@@ -53,6 +53,14 @@ fn an_unanswered_connect_is_given_up_after_the_timeout_and_retried() {
     let (_push, mut monitor) =
         connecting(&context, options().connect_timeout(TIMEOUT), &unanswering);
 
+    let delayed = monitor
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .expect("under way");
+    assert!(
+        matches!(delayed.kind, EventKind::ConnectDelayed),
+        "{delayed:?}"
+    );
     let closed = monitor
         .recv_timeout(Duration::from_secs(5))
         .unwrap()
@@ -71,6 +79,14 @@ fn an_unanswered_connect_is_given_up_after_the_timeout_and_retried() {
     );
 
     // The retry is timed as the first attempt was.
+    let delayed = monitor
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .expect("under way");
+    assert!(
+        matches!(delayed.kind, EventKind::ConnectDelayed),
+        "{delayed:?}"
+    );
     let again = monitor
         .recv_timeout(Duration::from_secs(5))
         .unwrap()
@@ -87,7 +103,10 @@ fn an_unanswered_connect_is_left_to_the_system_without_a_timeout() {
     let context = Context::new().unwrap();
     for options in [options(), options().connect_timeout(Duration::ZERO)] {
         let (_push, mut monitor) = connecting(&context, options, &unanswering);
-        assert!(heard(&mut monitor, WELL_PAST_THE_TIMEOUT).is_empty());
+        assert_eq!(
+            heard(&mut monitor, WELL_PAST_THE_TIMEOUT),
+            [EventKind::ConnectDelayed]
+        );
     }
 }
 
@@ -98,7 +117,7 @@ fn the_timeout_set_on_a_socket_is_for_connects_made_after() {
     };
     let context = Context::new().unwrap();
     let mut push = context.socket_with::<Push>(options()).unwrap();
-    let mut monitor = push.monitor();
+    let mut monitor = push.monitor_of(EventMask::CLOSED);
     push.set_connect_timeout(TIMEOUT);
     push.connect(unanswering.endpoint()).unwrap();
     let closed = monitor
@@ -121,7 +140,10 @@ fn a_connect_to_a_socks_proxy_is_not_timed() {
     let mut push = context.socket_with::<Push>(options).unwrap();
     let mut monitor = push.monitor();
     push.connect("tcp://127.0.0.1:5555").unwrap();
-    assert!(heard(&mut monitor, WELL_PAST_THE_TIMEOUT).is_empty());
+    assert_eq!(
+        heard(&mut monitor, WELL_PAST_THE_TIMEOUT),
+        [EventKind::ConnectDelayed]
+    );
 }
 
 #[test]
@@ -141,7 +163,11 @@ fn a_connect_that_is_answered_in_time_is_kept() {
     assert!(
         matches!(
             kinds[..],
-            [EventKind::Connected, EventKind::HandshakeSucceeded]
+            [
+                EventKind::ConnectDelayed,
+                EventKind::Connected,
+                EventKind::HandshakeSucceeded
+            ]
         ),
         "{kinds:?}"
     );
