@@ -40,6 +40,10 @@ pub enum Error {
     /// The context has no I/O thread, so only `inproc` can be bound or
     /// connected to (libzmq's `EMTHREAD`).
     NoIoThread,
+    /// The context has as many sockets open as it may have
+    /// ([`Context::set_max_sockets`](crate::Context::set_max_sockets);
+    /// libzmq's `EMFILE`).
+    TooManySockets,
     /// The socket's `immediate` option is set, with which a peer cannot be
     /// named before its connection is up, for `connect_peer` (libzmq's
     /// `EFAULT`).
@@ -444,6 +448,7 @@ impl fmt::Display for Error {
             Self::Terminated => crate::Terminated.fmt(f),
             Self::RoutingIdInUse => f.write_str("another peer has that routing id"),
             Self::NoIoThread => f.write_str("the context has no I/O thread"),
+            Self::TooManySockets => f.write_str("the context has as many sockets open as it may"),
             Self::Immediate => f.write_str("the socket's immediate option is set"),
         }
     }

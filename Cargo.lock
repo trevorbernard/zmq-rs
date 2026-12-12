@@ -1270,6 +1270,7 @@ dependencies = [
  "libc",
  "mio",
  "proptest",
+ "rustix",
  "socket2",
  "zeroize",
  "zmq-pipe",

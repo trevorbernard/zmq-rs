@@ -138,6 +138,7 @@ mod wait;
 mod wake_fd;
 
 use std::io;
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 #[cfg(feature = "draft")]
@@ -145,7 +146,7 @@ pub use draft::{Channel, Client, ClientId, Dish, Gather, Peer, PeerId, Radio, Sc
 pub use endpoint::{Endpoint, Error, ToEndpoint};
 pub use events::{Events, ReportsEvents, SocketFd};
 pub use monitor::Monitor;
-pub use options::{InvalidRoutingId, RoutingId, SocketOptions, SocksProxy};
+pub use options::{ContextOptions, InvalidRoutingId, RoutingId, SocketOptions, SocksProxy};
 pub use polling::{PollItem, PollItems, poll, poll_timeout};
 pub use proxy::{Capture, Count, Proxy, ProxyControl, ProxyEnd, ProxyStatistics, SideStatistics};
 #[doc(hidden)]
@@ -257,6 +258,70 @@ impl Context {
         })
     }
 
+    /// A context made as `options` say. Fails with `InvalidInput` for a
+    /// thread name prefix that is empty or longer than 16 octets, as
+    /// libzmq refuses it (`EINVAL`).
+    pub fn with_options(options: ContextOptions) -> io::Result<Self> {
+        let core = zmq_core::Context::with_threads(options.io_threads, &options.threads)?;
+        if let Some(max) = options.max_sockets {
+            core.set_max_sockets(max);
+        }
+        core.set_blocky(options.blocky);
+        core.set_ipv6(options.ipv6);
+        Ok(Self { core })
+    }
+
+    /// The most sockets libzmq says a context can be told to hold
+    /// (`zmq_ctx_get` of `ZMQ_SOCKET_LIMIT`), where it polls with `epoll`
+    /// or `kqueue`. As libzmq does there,
+    /// [`set_max_sockets`](Self::set_max_sockets) takes more.
+    pub const SOCKET_LIMIT: usize = 65_535;
+
+    /// Sets how many sockets may be open at once (`zmq_ctx_set` of
+    /// `ZMQ_MAX_SOCKETS`): 1023 at first, as in libzmq. One more fails
+    /// with [`Error::TooManySockets`] until one is dropped. As in libzmq,
+    /// it is the limit only if set before the context's first socket is
+    /// made; set later it is kept, and changes nothing. Affects every
+    /// clone.
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use zmq::{Context, Error, Push};
+    ///
+    /// let context = Context::new()?;
+    /// context.set_max_sockets(NonZeroUsize::new(1).unwrap());
+    /// let only = context.socket::<Push>()?;
+    /// assert!(matches!(context.socket::<Push>(), Err(Error::TooManySockets)));
+    /// drop(only);
+    /// context.socket::<Push>()?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn set_max_sockets(&self, max: NonZeroUsize) {
+        self.core.set_max_sockets(max);
+    }
+
+    /// What [`set_max_sockets`](Self::set_max_sockets) was last given
+    /// (`zmq_ctx_get` of `ZMQ_MAX_SOCKETS`).
+    pub fn max_sockets(&self) -> usize {
+        self.core.max_sockets()
+    }
+
+    /// Sets whether sockets made from now on linger unless their options
+    /// [say otherwise](SocketOptions::linger) (`zmq_ctx_set` of
+    /// `ZMQ_BLOCKY`). On at first, as in libzmq: a socket that is closed
+    /// keeps what it has queued until it is delivered, and dropping the
+    /// context waits for that. Off, a socket's linger starts at zero, so
+    /// that the context never blocks. Affects every clone; sockets
+    /// already made keep what they had.
+    pub fn set_blocky(&self, blocky: bool) {
+        self.core.set_blocky(blocky);
+    }
+
+    /// Whether sockets made now linger (`zmq_ctx_get` of `ZMQ_BLOCKY`).
+    pub fn blocky(&self) -> bool {
+        self.core.blocky()
+    }
+
     /// Sets whether sockets made from now on resolve `tcp` endpoints to
     /// IPv6 (`zmq_ctx_set` of `ZMQ_IPV6`), unless their options
     /// [say otherwise](SocketOptions::ipv6). Off at first, as in libzmq.
@@ -310,7 +375,9 @@ impl Context {
 
     /// A new socket of type `T` with libzmq's default options. Fails with
     /// [`Error::Terminated`] once the context is shut down, as libzmq's
-    /// `zmq_socket` does (`ETERM`).
+    /// `zmq_socket` does (`ETERM`), and with [`Error::TooManySockets`]
+    /// while as many are open as [may be](Self::set_max_sockets)
+    /// (`EMFILE`).
     pub fn socket<T: SocketType>(&self) -> Result<Socket<T>, Error> {
         self.socket_with(SocketOptions::default())
     }
@@ -321,6 +388,7 @@ impl Context {
         if self.core.is_terminated() {
             return Err(Error::Terminated);
         }
-        Ok(Socket::new(self.core.clone(), options))
+        let slot = self.core.open_socket().ok_or(Error::TooManySockets)?;
+        Ok(Socket::new(self.core.clone(), options, slot))
     }
 }

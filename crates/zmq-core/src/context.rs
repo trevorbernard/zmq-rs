@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use crate::accept_queue::{Accepted, Accepting, accept_queue};
 use crate::io_thread::{
-    ConnectPipes, ConnectRequest, IoCommand, IoThread, ListenRequest, SessionPipes,
+    ConnectPipes, ConnectRequest, IoCommand, IoThread, ListenRequest, SessionPipes, ThreadOptions,
 };
 use crate::monitor::Ends;
 #[cfg(unix)]
@@ -59,6 +59,38 @@ struct Inner {
     /// Whether a socket made from now on resolves to IPv6 unless told
     /// otherwise (`zmq_ctx_set` of `ZMQ_IPV6`).
     ipv6: AtomicBool,
+    /// The most sockets that may be open at once (`ZMQ_MAX_SOCKETS`),
+    /// for a context that has made none yet.
+    max_sockets: AtomicUsize,
+    sockets: Mutex<Sockets>,
+    /// Whether a socket made from now on lingers unless told otherwise
+    /// (`ZMQ_BLOCKY`).
+    blocky: AtomicBool,
+}
+
+/// libzmq's `ZMQ_MAX_SOCKETS_DFLT`.
+const DEFAULT_MAX_SOCKETS: usize = 1023;
+
+/// How many sockets are open, of how many there may be.
+#[derive(Debug, Default)]
+struct Sockets {
+    open: usize,
+    /// Set when the first socket is made, as libzmq makes room for its
+    /// sockets then: a limit set afterwards changes nothing.
+    limit: Option<usize>,
+}
+
+/// A socket's place among those its context may have open at once, given
+/// up when dropped.
+#[derive(Debug)]
+pub struct SocketSlot {
+    context: Context,
+}
+
+impl Drop for SocketSlot {
+    fn drop(&mut self) {
+        self.context.sockets().open -= 1;
+    }
 }
 
 /// Whether the context was shut down, and the sockets to wake when it is,
@@ -932,8 +964,15 @@ impl Context {
     /// A context with `threads` I/O threads. With none, as libzmq allows,
     /// it serves `inproc` alone: see [`has_io_threads`](Self::has_io_threads).
     pub fn with_io_threads(threads: usize) -> io::Result<Self> {
+        Self::with_threads(threads, &ThreadOptions::default())
+    }
+
+    /// A context with `threads` I/O threads, started as `options` say.
+    /// Fails with `InvalidInput` for a name prefix libzmq refuses.
+    pub fn with_threads(threads: usize, options: &ThreadOptions) -> io::Result<Self> {
+        options.check()?;
         let io_threads = (0..threads)
-            .map(IoThread::spawn)
+            .map(|index| IoThread::spawn(index, options))
             .collect::<io::Result<Vec<_>>>()?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -942,6 +981,9 @@ impl Context {
                 inproc: Arc::default(),
                 termination: Termination::default(),
                 ipv6: AtomicBool::new(false),
+                max_sockets: AtomicUsize::new(DEFAULT_MAX_SOCKETS),
+                sockets: Mutex::default(),
+                blocky: AtomicBool::new(true),
             }),
         })
     }
@@ -955,6 +997,51 @@ impl Context {
     /// What [`set_ipv6`](Self::set_ipv6) was last given.
     pub fn ipv6(&self) -> bool {
         self.inner.ipv6.load(Ordering::Relaxed)
+    }
+
+    /// Sets how many sockets may be open at once, as libzmq's
+    /// `zmq_ctx_set` of `ZMQ_MAX_SOCKETS`: 1023 at first. As in libzmq,
+    /// it is the limit only if set before the first socket is made.
+    pub fn set_max_sockets(&self, max: NonZeroUsize) {
+        self.inner.max_sockets.store(max.get(), Ordering::Relaxed);
+    }
+
+    /// What [`set_max_sockets`](Self::set_max_sockets) was last given.
+    pub fn max_sockets(&self) -> usize {
+        self.inner.max_sockets.load(Ordering::Relaxed)
+    }
+
+    /// Takes a place for a new socket, or `None` if as many are open as
+    /// may be, libzmq's `EMFILE`.
+    pub fn open_socket(&self) -> Option<SocketSlot> {
+        let mut sockets = self.sockets();
+        let limit = *sockets.limit.get_or_insert_with(|| self.max_sockets());
+        if sockets.open >= limit {
+            return None;
+        }
+        sockets.open += 1;
+        Some(SocketSlot {
+            context: self.clone(),
+        })
+    }
+
+    fn sockets(&self) -> MutexGuard<'_, Sockets> {
+        self.inner
+            .sockets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets whether sockets made from now on linger unless told
+    /// otherwise, as libzmq's `zmq_ctx_set` of `ZMQ_BLOCKY`. On at
+    /// first.
+    pub fn set_blocky(&self, blocky: bool) {
+        self.inner.blocky.store(blocky, Ordering::Relaxed);
+    }
+
+    /// What [`set_blocky`](Self::set_blocky) was last given.
+    pub fn blocky(&self) -> bool {
+        self.inner.blocky.load(Ordering::Relaxed)
     }
 
     /// Binds a TCP port now, so errors such as an address in use are
@@ -1824,5 +1911,59 @@ mod tests {
         );
         assert!(inbound.try_recv().unwrap().metadata().is_none());
         assert!(inbound.try_recv().unwrap().metadata().is_none());
+    }
+
+    fn at_most(sockets: usize) -> NonZeroUsize {
+        NonZeroUsize::new(sockets).unwrap()
+    }
+
+    #[test]
+    fn a_socket_takes_a_place_and_gives_it_back_when_dropped() {
+        let context = Context::new().unwrap();
+        assert_eq!(context.max_sockets(), 1023);
+        context.set_max_sockets(at_most(2));
+        let first = context.open_socket().expect("room for two");
+        // A clone is the same context.
+        let second = context.clone().open_socket().expect("room for two");
+        assert!(context.open_socket().is_none());
+        drop(first);
+        let third = context.open_socket().expect("room again");
+        assert!(context.open_socket().is_none());
+        drop((second, third));
+        assert!(context.open_socket().is_some());
+    }
+
+    /// libzmq makes room for its sockets when the first is made.
+    #[test]
+    fn the_limit_is_what_it_was_when_the_first_socket_was_made() {
+        let context = Context::new().unwrap();
+        context.set_max_sockets(at_most(5));
+        context.set_max_sockets(at_most(1));
+        let only = context.open_socket().expect("room for one");
+        context.set_max_sockets(at_most(5));
+        assert_eq!(context.max_sockets(), 5);
+        assert!(context.open_socket().is_none());
+        // Nor does having none open again make it new.
+        drop(only);
+        let _only = context.open_socket().expect("room for one");
+        assert!(context.open_socket().is_none());
+    }
+
+    #[test]
+    fn a_context_blocks_until_told_not_to() {
+        let context = Context::new().unwrap();
+        assert!(context.blocky());
+        context.clone().set_blocky(false);
+        assert!(!context.blocky());
+    }
+
+    #[test]
+    fn a_prefix_libzmq_refuses_makes_no_context() {
+        let options = ThreadOptions {
+            name_prefix: Some(String::new()),
+            ..ThreadOptions::default()
+        };
+        let err = Context::with_threads(1, &options).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }

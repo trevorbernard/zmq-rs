@@ -65,6 +65,7 @@ Divergences that stand.
 | Aborts on a `ZMQ_CONNECT_ROUTING_ID` already in use | `Error::RoutingIdInUse` |
 | Aborts on a peer's group name over 255 octets | Disconnects the peer |
 | Aborts if `ZMQ_TOS`, `ZMQ_PRIORITY` or `ZMQ_BUSY_POLL` cannot be set | Ignores the failure |
+| Aborts if an I/O thread cannot be kept to the CPUs of `ZMQ_THREAD_AFFINITY_CPU_ADD`, as for one the machine does not have | The thread keeps the CPUs it had |
 | Aborts on a PLAIN server with `ZMQ_ZAP_ENFORCE_DOMAIN` and no ZAP domain, at its first client | Asks the ZAP handler, as without enforcing (`tests/interop/tests/zap_handler.rs`) |
 | Aborts on a socket bound at `inproc://zeromq.zap.01` that is not a REP, a ROUTER or a SERVER | The client gets no answer and waits out the handshake timeout: it is not let in for want of a handler |
 | A PING shorter than its TTL is read out of bounds | Refused |
@@ -104,6 +105,7 @@ Divergences that stand.
 | A REQ waits forever if its peer closes before replying | `RequestError::PeerGone`, from `request` and from `try_recv`, which a poll is woken for | The typed `request` has no state to be stuck in |
 | A REQ is stuck (`EFSM`) after a receive times out, unless `ZMQ_REQ_RELAXED` | Takes a new request; `request_timeout` turns on correlation for good | As above; a ROUTER serving it then sees the request id frame |
 | `zmq_unbind` closes the listener in the background | Returns once it is closed | A stronger guarantee |
+| A closed socket keeps its place among `ZMQ_MAX_SOCKETS` until it is reaped, after its linger; a monitor takes a place too | The place is free once the socket is dropped; a `Monitor` is no socket and takes none (`tests/interop/tests/ctx_options.rs`) | A socket that could be made on libzmq can be made |
 | A queue's writer learns of what its reader took in batches, so over `tcp` and `ipc` a send can be refused before the HWM is reached | It learns at once: a send is refused only when the queue is full | Fewer refusals; nothing that was sent on libzmq is refused |
 | The socket file of an `ipc` path is left when its listener closes; only that of an `ipc://*` bind is removed | Removed, if it is still the file the listener made (`tests/interop/tests/ipc.rs`) | Nothing can connect to the file libzmq leaves, and its next bind removes it |
 | A source address or SOCKS proxy that cannot be resolved, or a host that is empty, is accepted by a connect and never connects | `InvalidEndpoint` at once | Never worked in libzmq |
@@ -215,20 +217,20 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 
 | libzmq | zmq-rs | Status |
 |---|---|---|
-| `ZMQ_IO_THREADS` | `Context::with_io_threads` | Same; Verified for 0 (`tests/interop/tests/context.rs`) |
-| `ZMQ_MAX_SOCKETS`, `ZMQ_SOCKET_LIMIT` | No limit | Gap |
-| `ZMQ_THREAD_PRIORITY`, `ZMQ_THREAD_SCHED_POLICY` | | Gap |
-| `ZMQ_THREAD_AFFINITY_CPU_ADD`, `_REMOVE` | | Gap |
-| `ZMQ_THREAD_NAME_PREFIX`, `zmq_ctx_set_ext`, `zmq_ctx_get_ext` (d) | Threads are named `zmq-io-N` | Gap |
+| `ZMQ_IO_THREADS` | `Context::with_io_threads`, `ContextOptions::io_threads` | Same; Verified for 0 (`tests/interop/tests/context.rs`) |
+| `ZMQ_MAX_SOCKETS`, `ZMQ_SOCKET_LIMIT` | `Context::set_max_sockets`, `max_sockets`, `ContextOptions::max_sockets`: one more is `Error::TooManySockets`; `Context::SOCKET_LIMIT` | Same, fixed like libzmq's when the first socket is made; Verified (`tests/interop/tests/ctx_options.rs`); a closed socket's place is free sooner, a Divergence that stands |
+| `ZMQ_THREAD_PRIORITY`, `ZMQ_THREAD_SCHED_POLICY` | | Gap: `pthread_setschedparam` is not among the safe calls `rustix` has |
+| `ZMQ_THREAD_AFFINITY_CPU_ADD`, `_REMOVE` | `ContextOptions::thread_affinity`, the set of CPUs | Same on Linux, and ignored elsewhere; Verified (`tests/interop/tests/ctx_options.rs`); Exception for a set the system refuses |
+| `ZMQ_THREAD_NAME_PREFIX`, `zmq_ctx_set_ext`, `zmq_ctx_get_ext` (d) | `ContextOptions::thread_name_prefix`; I/O threads are named as libzmq's, `ZMQbg/IO/N` | Same; Verified on Linux (`tests/interop/tests/ctx_options.rs`) |
 | `ZMQ_IPV6` | `Context::set_ipv6`, `Context::ipv6`: the default of sockets made afterwards | Same; Verified (`tests/interop/tests/ipv6.rs`) |
-| `ZMQ_BLOCKY` | Behaves as on | Gap |
+| `ZMQ_BLOCKY` | `Context::set_blocky`, `blocky`, `ContextOptions::blocky` | Same; Verified (`tests/interop/tests/ctx_options.rs`) |
 | `ZMQ_MAX_MSGSZ`, `ZMQ_MSG_T_SIZE`, `ZMQ_ZERO_COPY_RECV` (d) | | N/A |
 
 ## Functions
 
 | libzmq | zmq-rs | Status |
 |---|---|---|
-| `zmq_ctx_new`, `zmq_init` | `Context::new`, `with_io_threads` | Same |
+| `zmq_ctx_new`, `zmq_init` | `Context::new`, `with_io_threads`, `with_options` | Same |
 | `zmq_ctx_term`, `zmq_ctx_destroy`, `zmq_term`, `zmq_ctx_shutdown` | Drop, `Context::shutdown` | Exception (API shape) |
 | `zmq_socket` | `Context::socket`, `socket_with` | Same; Verified that none is made once the context is shut down (`terminated::a_socket_cannot_be_made_after_a_shutdown`, from libzmq's `test_ctx_destroy`; `tests/interop/tests/context.rs`) |
 | `zmq_close` | Drop | Same |
@@ -292,11 +294,11 @@ known to fall short of the bar:
   - an option on any socket type but the one named in its row
 - **libzmq's tests, as ported** (`crates/zmq/tests/libzmq/`), read
   against the Reference's on 2026-11-22, `unbind_wildcard` and
-  `ctx_options` on 2026-12-08. Of 83, 49 have every case and
+  `ctx_options` on 2026-12-12. Of 83, 49 have every case and
   assert what libzmq's assert. The others, by what keeps them from it:
   - **Cases left out**, for a Gap, an Exclusion or the API's shape:
     `poller` (7 of 49), `monitor` (3 of 10),
-    `radio_dish` (10 of 16), `ctx_options` (3 of 10), `router_notify`,
+    `radio_dish` (10 of 16), `ctx_options` (6 of 10), `router_notify`,
     `connect_rid`,
     `router_mandatory`, `security_curve`, `pair_tcp`,
     `client_server`, `channel`, `scatter_gather`, `spec_dealer`,

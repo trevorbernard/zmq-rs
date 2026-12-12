@@ -1,6 +1,7 @@
-//! Per-socket options, given when the socket is created.
+//! Per-socket options, given when the socket is created, and a context's.
 
 use std::fmt;
+use std::num::NonZeroUsize;
 
 use std::time::Duration;
 
@@ -10,6 +11,106 @@ use zmtp::{Credential, Frame, Identity, ZapDomain};
 
 use crate::Error;
 use crate::endpoint::{Target, connect_target};
+
+/// How a context is made: its I/O threads, and what the sockets made in
+/// it start with. Given to [`Context::with_options`](crate::Context::with_options),
+/// as libzmq's `zmq_ctx_set` before the first socket.
+///
+/// ```
+/// use zmq::{Context, ContextOptions};
+///
+/// let context = Context::with_options(
+///     ContextOptions::new()
+///         .io_threads(2)
+///         .thread_name_prefix("orders"),
+/// )?;
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Debug, Clone)]
+pub struct ContextOptions {
+    pub(crate) io_threads: usize,
+    pub(crate) max_sockets: Option<NonZeroUsize>,
+    pub(crate) blocky: bool,
+    pub(crate) ipv6: bool,
+    pub(crate) threads: zmq_core::ThreadOptions,
+}
+
+impl Default for ContextOptions {
+    fn default() -> Self {
+        Self {
+            io_threads: 1,
+            max_sockets: None,
+            blocky: true,
+            ipv6: false,
+            threads: zmq_core::ThreadOptions::default(),
+        }
+    }
+}
+
+impl ContextOptions {
+    /// libzmq's defaults: one I/O thread, 1023 sockets, sockets that
+    /// linger and do not resolve to IPv6.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many I/O threads the context has (`ZMQ_IO_THREADS`), as
+    /// [`Context::with_io_threads`](crate::Context::with_io_threads).
+    #[must_use]
+    pub fn io_threads(mut self, threads: usize) -> Self {
+        self.io_threads = threads;
+        self
+    }
+
+    /// How many sockets may be open at once (`ZMQ_MAX_SOCKETS`), as
+    /// [`Context::set_max_sockets`](crate::Context::set_max_sockets).
+    #[must_use]
+    pub fn max_sockets(mut self, max: NonZeroUsize) -> Self {
+        self.max_sockets = Some(max);
+        self
+    }
+
+    /// Whether sockets linger unless told otherwise (`ZMQ_BLOCKY`), as
+    /// [`Context::set_blocky`](crate::Context::set_blocky).
+    #[must_use]
+    pub fn blocky(mut self, blocky: bool) -> Self {
+        self.blocky = blocky;
+        self
+    }
+
+    /// Whether sockets resolve to IPv6 unless told otherwise
+    /// (`ZMQ_IPV6`), as [`Context::set_ipv6`](crate::Context::set_ipv6).
+    #[must_use]
+    pub fn ipv6(mut self, ipv6: bool) -> Self {
+        self.ipv6 = ipv6;
+        self
+    }
+
+    /// What the I/O threads' names start with (`ZMQ_THREAD_NAME_PREFIX`,
+    /// libzmq's `zmq_ctx_set_ext`): thread 0 of a context with the prefix
+    /// `orders` is `orders/ZMQbg/IO/0`, and `ZMQbg/IO/0` without one, as
+    /// libzmq names it. The system may keep less of a name: Linux keeps
+    /// 15 octets. The prefix is 1 to 16 octets, as libzmq takes;
+    /// [`Context::with_options`](crate::Context::with_options) fails
+    /// with `InvalidInput` for any other.
+    #[must_use]
+    pub fn thread_name_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.threads.name_prefix = Some(prefix.into());
+        self
+    }
+
+    /// The CPUs the I/O threads may run on
+    /// (`ZMQ_THREAD_AFFINITY_CPU_ADD`), each by its number; with none, the
+    /// default, they run where the system lets the process. Linux only:
+    /// ignored elsewhere, and where the system refuses the set, as for a
+    /// CPU the machine does not have. libzmq aborts there.
+    #[must_use]
+    pub fn thread_affinity(mut self, cpus: impl IntoIterator<Item = usize>) -> Self {
+        self.threads.affinity = cpus.into_iter().collect();
+        self
+    }
+}
 
 /// How a socket presents itself and buffers messages. Given when the socket
 /// is created, so it applies to every connection the socket makes.

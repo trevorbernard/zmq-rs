@@ -35,8 +35,8 @@ Files are under `crates/zmq-core/src/`.
 
 | Piece | File | Role | libzmq |
 |---|---|---|---|
-| `Context` | `context.rs` | Shared handle to N I/O threads; dropping the last clone stops and joins them | `ctx_t` |
-| `IoThread` | `io_thread.rs` | A `std` thread running `mio::Poll`, reached through a command channel plus a `mio::Waker` | `io_thread_t`, `mailbox_t` |
+| `Context` | `context.rs` | Shared handle to N I/O threads; dropping the last clone stops and joins them. Counts its open sockets against `ZMQ_MAX_SOCKETS` (`SocketSlot`), and holds the defaults of sockets made later (`ZMQ_IPV6`, `ZMQ_BLOCKY`) | `ctx_t` |
+| `IoThread` | `io_thread.rs` | A `std` thread running `mio::Poll`, reached through a command channel plus a `mio::Waker`. Named and kept to CPUs as `ThreadOptions` say | `io_thread_t`, `mailbox_t`, `thread_ctx_t` |
 | `IoCommand` | `io_thread.rs` | The thread's command type (`Connect`, `Listen`, `Shutdown`, `Stop`) | `command_t` |
 | `Listener` | `context.rs` | A bound port; accepted connections arrive through an accept queue of `Connection`s | `tcp_listener_t` |
 | `Accepting`, `Accepted` | `accept_queue.rs` | The two ends of an accept queue: where connections wait for their socket to take them, and are forgotten if they leave first | none: libzmq attaches a pipe when its socket next runs |

@@ -81,6 +81,18 @@ pub mod option {
     pub const HICCUP_MSG: i32 = 114;
     /// Draft.
     pub const XSUB_VERBOSE_UNSUBSCRIBE: i32 = 115;
+    /// A context's.
+    pub const MAX_SOCKETS: i32 = 2;
+    /// A context's.
+    pub const SOCKET_LIMIT: i32 = 3;
+    /// A context's.
+    pub const THREAD_AFFINITY_CPU_ADD: i32 = 7;
+    /// A context's.
+    pub const THREAD_AFFINITY_CPU_REMOVE: i32 = 8;
+    /// A context's.
+    pub const THREAD_NAME_PREFIX: i32 = 9;
+    /// A context's.
+    pub const BLOCKY: i32 = 70;
 }
 
 /// `zmq_msg_t`: 64 opaque octets, pointer-aligned.
@@ -258,6 +270,45 @@ impl Context {
         // SAFETY: the context is live.
         check(unsafe { zmq_ctx_set(self.0.0.as_ptr(), option, value) })
             .unwrap_or_else(|err| panic!("zmq_ctx_set({option}, {value}): {err}"));
+    }
+
+    /// `zmq_ctx_set` of `option`, or why libzmq would not.
+    pub fn try_set(&self, option: i32, value: i32) -> io::Result<()> {
+        // SAFETY: the context is live.
+        check(unsafe { zmq_ctx_set(self.0.0.as_ptr(), option, value) }).map(drop)
+    }
+
+    /// Sets `ZMQ_THREAD_NAME_PREFIX` to `prefix` (`zmq_ctx_set_ext`), or
+    /// says why libzmq would not. Needs a libzmq with drafts.
+    pub fn set_thread_name_prefix(&self, prefix: &[u8]) -> io::Result<()> {
+        // SAFETY: zmq_ctx_set_ext has this signature in zmq.h's draft API.
+        let set_ext: unsafe extern "C" fn(*mut c_void, c_int, *const c_void, usize) -> c_int =
+            unsafe { std::mem::transmute(draft_function("zmq_ctx_set_ext")) };
+        // SAFETY: the context is live and `prefix` is valid for its length.
+        check(unsafe {
+            set_ext(
+                self.0.0.as_ptr(),
+                option::THREAD_NAME_PREFIX,
+                prefix.as_ptr().cast(),
+                prefix.len(),
+            )
+        })
+        .map(drop)
+    }
+
+    /// The `ZMQ_LINGER`, in milliseconds, that a socket made now starts
+    /// with: -1 is for ever. [`Socket`]s made here are given zero.
+    pub fn initial_linger(&self) -> i32 {
+        // SAFETY: the context is live; the result is checked for null.
+        let raw = NonNull::new(unsafe { zmq_socket(self.0.0.as_ptr(), Kind::Push as c_int) })
+            .unwrap_or_else(|| panic!("zmq_socket failed: {}", last_error()));
+        let socket = Socket {
+            raw,
+            _context: self.clone(),
+        };
+        let linger = socket.get(ZMQ_LINGER);
+        socket.set_int(ZMQ_LINGER, 0);
+        linger
     }
 
     /// `zmq_ctx_get` of `option`.

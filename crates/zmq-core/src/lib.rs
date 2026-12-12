@@ -42,10 +42,11 @@ pub use context::IpcAbstractListener;
 pub use context::IpcListener;
 pub use context::{
     Connection, ConnectionConfig, Context, Heartbeat, Inbound, InprocListener, InvalidMetadata,
-    Linger, Listener, MessageProperties, RouterNotify, SharedLinger, ShutdownTimedOut,
+    Linger, Listener, MessageProperties, RouterNotify, SharedLinger, ShutdownTimedOut, SocketSlot,
     TcpKeepalive, ZapHandler,
 };
 pub use fair_queue::FairQueue;
+pub use io_thread::ThreadOptions;
 pub use load_balancer::LoadBalancer;
 pub use monitor::{
     Event, EventKind, EventMask, HandshakeFailure, Monitor, MonitorSink, MonitorStopped,

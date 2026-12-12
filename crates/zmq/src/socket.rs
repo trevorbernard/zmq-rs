@@ -10,7 +10,7 @@ use std::time::Duration;
 use zmq_core::{
     ConnectionConfig, EndpointId, FairQueue, Linger, LoadBalancer, Outstanding,
     Pair as PairRouting, PeerGone, PeerList, Peers, Publisher, Received, Replier, ReplyError,
-    Requester, RouterTable, SendError, SharedLinger, Subscriber, Verbosity, XPubEvent,
+    Requester, RouterTable, SendError, SharedLinger, SocketSlot, Subscriber, Verbosity, XPubEvent,
 };
 use zmtp::{Frame, Message, Subscription};
 
@@ -816,6 +816,8 @@ pub struct Socket<T: SocketType> {
     pub(crate) pending: Option<T::Received>,
     /// Its file descriptor, once [`fd`](Self::fd) has made one.
     pub(crate) signal: Option<Signal>,
+    /// Its place among the sockets its context may have open.
+    _slot: SocketSlot,
     _type: PhantomData<T>,
 }
 
@@ -837,13 +839,26 @@ fn connects_once<T: SocketType>() -> bool {
 }
 
 impl<T: SocketType> Socket<T> {
-    pub(crate) fn new(context: zmq_core::Context, options: SocketOptions) -> Self {
+    pub(crate) fn new(
+        context: zmq_core::Context,
+        options: SocketOptions,
+        slot: SocketSlot,
+    ) -> Self {
+        // As libzmq's `ZMQ_BLOCKY`: a socket of a context that does not
+        // block lingers only if told to.
+        let linger = options.linger.unwrap_or_else(|| {
+            if context.blocky() {
+                default_linger::<T>()
+            } else {
+                Linger::For(Duration::ZERO)
+            }
+        });
         let config = ConnectionConfig {
             identity: options.identity,
             send_hwm: options.send_hwm,
             recv_hwm: options.recv_hwm,
             immediate: options.immediate,
-            linger: SharedLinger::new(options.linger.unwrap_or_else(default_linger::<T>)),
+            linger: SharedLinger::new(linger),
             reconnect: options.reconnect,
             max_message_size: options.max_message_size,
             max_multipart_size: options.max_multipart_size,
@@ -876,6 +891,7 @@ impl<T: SocketType> Socket<T> {
             connected: Vec::new(),
             pending: None,
             signal: None,
+            _slot: slot,
             _type: PhantomData,
         }
     }

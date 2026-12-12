@@ -841,6 +841,7 @@ dependencies = [
  "if-addrs",
  "libc",
  "mio",
+ "rustix",
  "socket2",
  "zeroize",
  "zmq-pipe",

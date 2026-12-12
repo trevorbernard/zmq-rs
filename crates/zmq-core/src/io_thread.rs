@@ -2,7 +2,7 @@
 //! wakeups and commands from other threads.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
 use std::io;
 use std::mem;
 use std::process;
@@ -90,8 +90,60 @@ pub(crate) struct IoThread {
     pid: u32,
 }
 
+/// How a context's I/O threads are started, as libzmq's thread options.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadOptions {
+    /// What each thread's name starts with, before a `/`
+    /// (`ZMQ_THREAD_NAME_PREFIX`): 1 to 16 octets, as libzmq takes.
+    pub name_prefix: Option<String>,
+    /// The CPUs the threads may run on (`ZMQ_THREAD_AFFINITY_CPU_ADD`),
+    /// or none for those the system gives them.
+    pub affinity: BTreeSet<usize>,
+}
+
+impl ThreadOptions {
+    /// libzmq's `EINVAL` for a prefix it does not take. A NUL cannot be in
+    /// a thread's name.
+    pub(crate) fn check(&self) -> io::Result<()> {
+        match &self.name_prefix {
+            Some(prefix) if !(1..=16).contains(&prefix.len()) || prefix.contains('\0') => {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a thread name prefix is 1 to 16 octets, none of them NUL",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What libzmq names I/O thread `index`: `ZMQbg/IO/0`, after the
+    /// prefix and a `/` if there is one. The system may keep less of
+    /// it: Linux keeps 15 octets.
+    pub(crate) fn name(&self, index: usize) -> String {
+        match &self.name_prefix {
+            Some(prefix) => format!("{prefix}/ZMQbg/IO/{index}"),
+            None => format!("ZMQbg/IO/{index}"),
+        }
+    }
+
+    /// Keeps the calling thread to the CPUs asked for, where the system
+    /// has such a call. libzmq aborts if the system refuses, as for a
+    /// CPU the machine does not have; the thread then keeps its own.
+    fn pin(&self) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if !self.affinity.is_empty() {
+            use rustix::thread::{CpuSet, sched_setaffinity};
+            let mut cpus = CpuSet::new();
+            for &cpu in self.affinity.range(..CpuSet::MAX_CPU) {
+                cpus.set(cpu);
+            }
+            let _ = sched_setaffinity(None, &cpus);
+        }
+    }
+}
+
 impl IoThread {
-    pub(crate) fn spawn(index: usize) -> io::Result<Self> {
+    pub(crate) fn spawn(index: usize, options: &ThreadOptions) -> io::Result<Self> {
         let poll = mio::Poll::new()?;
         let waker = Arc::new(mio::Waker::new(poll.registry(), WAKER)?);
         let (commands, command_rx) = mpsc::channel();
@@ -109,9 +161,13 @@ impl IoThread {
             shutdown: None,
             next_id: WAKER.0 + 1,
         };
+        let pinned = options.clone();
         let thread = thread::Builder::new()
-            .name(format!("zmq-io-{index}"))
-            .spawn(move || event_loop.run())?;
+            .name(options.name(index))
+            .spawn(move || {
+                pinned.pin();
+                event_loop.run();
+            })?;
         Ok(Self {
             commands,
             waker,
@@ -1104,5 +1160,68 @@ impl Wake for TokenWaker {
         if !self.queued.swap(true, Ordering::AcqRel) && self.ready.send(self.id).is_ok() {
             let _ = self.mio.wake();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prefixed(prefix: &str) -> ThreadOptions {
+        ThreadOptions {
+            name_prefix: Some(prefix.to_owned()),
+            ..ThreadOptions::default()
+        }
+    }
+
+    #[test]
+    fn a_thread_is_named_as_libzmq_names_it() {
+        assert_eq!(ThreadOptions::default().name(0), "ZMQbg/IO/0");
+        assert_eq!(prefixed("app").name(3), "app/ZMQbg/IO/3");
+    }
+
+    #[test]
+    fn a_prefix_is_1_to_16_octets_and_none_of_them_nul() {
+        assert!(ThreadOptions::default().check().is_ok());
+        for taken in ["p", "0123456789abcdef", &"é".repeat(8)] {
+            assert!(prefixed(taken).check().is_ok(), "{taken:?}");
+        }
+        for refused in ["", "0123456789abcdefg", &"é".repeat(9), "a\0b"] {
+            let err = prefixed(refused).check().unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{refused:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_thread_keeps_to_the_cpus_asked_for_and_to_its_own_if_refused() {
+        use rustix::thread::{CpuSet, sched_getaffinity};
+
+        let allowed = |cpus: &CpuSet| -> Vec<usize> {
+            (0..CpuSet::MAX_CPU)
+                .filter(|&cpu| cpus.is_set(cpu))
+                .collect()
+        };
+        let own = allowed(&sched_getaffinity(None).unwrap());
+        let pinned = |cpus: Vec<usize>| {
+            let options = ThreadOptions {
+                affinity: cpus.into_iter().collect(),
+                ..ThreadOptions::default()
+            };
+            thread::spawn(move || {
+                options.pin();
+                allowed(&sched_getaffinity(None).unwrap())
+            })
+            .join()
+            .unwrap()
+        };
+        assert_eq!(pinned(vec![own[0]]), [own[0]]);
+        assert_eq!(pinned(Vec::new()), own);
+        // No machine has this one, and the system has no room for the next.
+        let missing = (0..CpuSet::MAX_CPU).rev().find(|cpu| !own.contains(cpu));
+        if let Some(missing) = missing {
+            assert_eq!(pinned(vec![missing]), own);
+        }
+        assert_eq!(pinned(vec![CpuSet::MAX_CPU]), own);
     }
 }
