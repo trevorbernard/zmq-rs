@@ -49,6 +49,12 @@ fn a_message_over_tcp_carries_its_connections_properties() {
         Some(b"127.0.0.1".as_slice())
     );
     assert_eq!(message.property("User-Id"), None, "no ZAP, no user");
+    let fd = message.source_fd().expect("a connection with an address");
+    assert_eq!(
+        message.property("__fd"),
+        Some(fd.to_string().as_bytes()),
+        "as libzmq keeps it"
+    );
 }
 
 #[test]
@@ -65,12 +71,29 @@ fn every_message_from_a_connection_shares_its_metadata() {
     assert!(first.ptr_eq(second));
 }
 
-#[cfg(unix)]
+/// As a libzmq built against glibc names an IPC peer.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_message_over_ipc_names_its_peer_s_user_group_and_process() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (message, _) = received_over("ipc://*");
+    let me = std::fs::metadata("/proc/self").unwrap();
+    let expected = format!("localhost:{}:{}:{}", me.uid(), me.gid(), std::process::id());
+    assert_eq!(message.property("Peer-Address"), Some(expected.as_bytes()));
+    assert!(
+        message.source_fd().is_some(),
+        "wherever there is an address"
+    );
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 #[test]
 fn a_message_over_ipc_has_no_peer_address() {
     let (message, _) = received_over("ipc://*");
     assert_eq!(message.property("Socket-Type"), Some(b"DEALER".as_slice()));
     assert_eq!(message.property("Peer-Address"), None);
+    assert_eq!(message.source_fd(), None);
 }
 
 #[test]

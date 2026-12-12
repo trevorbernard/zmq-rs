@@ -78,8 +78,19 @@ fn a_libzmq_push_finds_our_wildcard_path() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
-fn plain_over_ipc_reports_an_empty_zap_address() {
+fn a_zap_handler_is_told_an_ipc_client_s_user_group_and_process_in_both() {
+    let theirs = their_zap_address(&socket_path("their-plain"));
+    let fields: Vec<&str> = theirs.split(':').collect();
+    assert_eq!(fields.len(), 4, "{theirs}");
+    assert_eq!(fields[0], "localhost");
+    assert_eq!(
+        fields[3],
+        std::process::id().to_string(),
+        "the client is here"
+    );
+
     let path = socket_path("plain");
     let (seen, address) = mpsc::channel();
     let context = Context::new().unwrap();
@@ -104,7 +115,26 @@ fn plain_over_ipc_reports_an_empty_zap_address() {
         within(FIVE, move || pull.recv().unwrap()),
         Message::from("authenticated")
     );
-    assert_eq!(address.recv_timeout(FIVE).unwrap(), "", "as libzmq for ipc");
+    assert_eq!(address.recv_timeout(FIVE).unwrap(), theirs);
+}
+
+/// The address libzmq gives its ZAP handler for a PLAIN client of its own
+/// over `ipc://`.
+#[cfg(target_os = "linux")]
+fn their_zap_address(path: &std::path::Path) -> String {
+    let context = zmq_interop::libzmq::Context::new();
+    let handler = Socket::in_context(&context, Kind::Rep);
+    handler.set_receive_timeout(FIVE);
+    handler.bind(zmq_test_zap::ENDPOINT);
+    let server = Socket::in_context(&context, Kind::Pull);
+    server.set_plain_server();
+    server.set_zap_domain(b"global");
+    server.bind(&format!("ipc://{}", path.display()));
+    let client = Socket::new(Kind::Push);
+    client.set_plain_client(b"user", b"secret");
+    client.connect_str(&format!("ipc://{}", path.display()));
+    let request = handler.recv().expect("asked");
+    String::from_utf8(request[3].clone()).unwrap()
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

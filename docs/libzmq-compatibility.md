@@ -247,7 +247,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_sendiov`, `zmq_recviov` | | N/A |
 | `zmq_msg_init*`, `_close`, `_move`, `_copy`, `_data`, `_size` | `Frame`, `Message` | Same |
 | `zmq_msg_gets` | `Message::property` | Same; Gap for a draft socket's `Frame` and an XPUB's subscription events |
-| `zmq_msg_get (ZMQ_SRCFD)` | | Gap |
+| `zmq_msg_get (ZMQ_SRCFD)`, and the private property `__fd` it reads | `Message::source_fd`, `Message::property("__fd")` | Same; Verified over TCP, over IPC on Linux, and over `inproc`, which has none (`tests/interop/tests/metadata.rs`) |
 | `zmq_msg_routing_id`, `zmq_msg_group` and their setters (d) | `ClientId`, `PeerId`, `Group` | Same |
 | `zmq_poll` over sockets | `zmq::poll`, `poll_timeout`, over an array or a `Vec` of items | Same, and a `Monitor` with them (`Monitor::readable`); Verified for a REQ, whose request is sent and whose reply is taken in two calls (`tests/interop/tests/req_poll.rs`) |
 | `zmq_poll` over file descriptors | `PollItem::fd_readable`, `fd_writable`, with sockets in one `poll` | Same; Verified for a readable one (`crates/zmq/tests/libzmq/zmq_poll_fd.rs`); Exception (API shape) for `ZMQ_POLLERR`; Gap: `ZMQ_POLLPRI` |
@@ -266,6 +266,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_version` | `version`, this crate's: each reports its own | Same |
 | `zmq_errno`, `zmq_strerror`, `zmq_atomic_counter_*`, `zmq_stopwatch_*`, `zmq_sleep`, `zmq_threadstart`, `zmq_threadclose` | | N/A |
 | The ZAP handler at `inproc://zeromq.zap.01`, consulted by every socket of the context | A REP or ROUTER bound there, which reads and writes RFC 27's frames, or `ZapRequest` and `ZapReply` made from them | Same; Verified for the request's frames, a reply's effect and a SERVER bound there, which never answers (`tests/interop/tests/zap_handler.rs`), and for a handler that answers wrongly or not at all by libzmq's `security_zap`, ported |
+| A peer's address, in a ZAP request and as `Peer-Address` | `ZapRequest::address`, `Message::property("Peer-Address")` | Same; Verified over TCP (its IP) and, on Linux, over IPC, where both give `localhost:uid:gid:pid`: the name glibc gives any Unix socket, then the peer's `SO_PEERCRED` (`tests/interop/tests/ipc.rs`, `metadata.rs`). Unverified off Linux, where zmq-rs gives an IPC peer no address and libzmq's depends on the system's `getnameinfo` and `LOCAL_PEERCRED`, and against a libzmq built with musl, whose `getnameinfo` names no Unix socket |
 
 ## Monitor events
 

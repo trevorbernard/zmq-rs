@@ -27,7 +27,9 @@ pub struct ZapRequest {
     pub request_id: Frame,
     /// The server's ZAP domain, possibly empty.
     pub domain: Frame,
-    /// The peer's address, e.g. `127.0.0.1`.
+    /// The peer's address: its IP over TCP, e.g. `127.0.0.1`; over IPC on
+    /// Linux `localhost:uid:gid:pid`, the peer's user, group and process
+    /// ids as the system reports them; empty otherwise.
     pub address: String,
     /// The server socket's own identity, as libzmq sends it.
     pub identity: Frame,

@@ -569,8 +569,17 @@ impl Stream {
         }
     }
 
-    /// The peer's address as ZAP reports it: its IP for TCP, and empty for
-    /// IPC, as in libzmq.
+    /// The connection's descriptor, which libzmq's deprecated `ZMQ_SRCFD`
+    /// gives for a message.
+    #[cfg(unix)]
+    pub(crate) fn raw_fd(&self) -> std::os::fd::RawFd {
+        delegate!(self, stream => stream.as_raw_fd())
+    }
+
+    /// The peer's address as libzmq's engine has it, for ZAP and for
+    /// `Peer-Address`: its IP for TCP. For IPC on Linux, `localhost` and
+    /// the peer's user, group and process ids, as a libzmq built against
+    /// glibc gives; nothing elsewhere.
     pub(crate) fn zap_address(&self) -> String {
         match self {
             Self::Tcp(stream) => stream
@@ -578,9 +587,32 @@ impl Stream {
                 .map(|addr| addr.ip().to_string())
                 .unwrap_or_default(),
             #[cfg(unix)]
-            Self::Unix(_) => String::new(),
+            Self::Unix(stream) => unix_peer_address(stream),
         }
     }
+}
+
+/// As libzmq's `get_peer_address`: the name glibc's `getnameinfo` gives
+/// every Unix socket, then `SO_PEERCRED`'s `:uid:gid:pid` if it can be read.
+#[cfg(target_os = "linux")]
+fn unix_peer_address(stream: &UnixStream) -> String {
+    use std::fmt::Write as _;
+
+    let mut address = String::from("localhost");
+    if let Ok(peer) = rustix::net::sockopt::socket_peercred(stream) {
+        let (uid, gid, pid) = (
+            peer.uid.as_raw(),
+            peer.gid.as_raw(),
+            peer.pid.as_raw_nonzero(),
+        );
+        let _ = write!(address, ":{uid}:{gid}:{pid}");
+    }
+    address
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn unix_peer_address(_stream: &UnixStream) -> String {
+    String::new()
 }
 
 impl StreamListener {

@@ -52,7 +52,8 @@ pub struct Message {
 /// The properties of the connection a message arrived on, as libzmq's
 /// `zmq_msg_gets` reads them: `Socket-Type` and `Identity` and any other
 /// property the peer announced, `User-Id` and any metadata ZAP returned,
-/// and the peer's IP address as `Peer-Address` over TCP. Shared by every
+/// and the peer's address as `Peer-Address`: its IP over TCP, and on Linux
+/// `localhost:uid:gid:pid` over IPC. Shared by every
 /// message from that connection.
 #[derive(Clone)]
 pub struct MessageMetadata(Arc<Vec<(Frame, Frame)>>);
@@ -233,6 +234,19 @@ impl Message {
     #[inline]
     pub fn property(&self, name: &str) -> Option<&[u8]> {
         self.metadata.as_ref()?.get(name)
+    }
+
+    /// The file descriptor of the connection this message arrived on, as
+    /// libzmq's deprecated `zmq_msg_get (ZMQ_SRCFD)`, which reads the
+    /// property `__fd`: `None` where the connection has no
+    /// `Peer-Address`, as over `inproc`. By the time it
+    /// is read the connection may be closed, and the descriptor
+    /// another's. `Peer-Address` is what it was for.
+    pub fn source_fd(&self) -> Option<i32> {
+        std::str::from_utf8(self.property("__fd")?)
+            .ok()?
+            .parse()
+            .ok()
     }
 
     /// Attaches the metadata of the connection the message arrived on, or
@@ -677,6 +691,23 @@ mod tests {
             (Frame::from("Routing-Id"), Frame::from("me")),
             (Frame::from("Socket-Type"), Frame::from("ROUTER")),
         ])
+    }
+
+    #[test]
+    fn a_message_s_source_descriptor_is_read_from_its_private_property() {
+        let with = |properties: &[(&'static str, &'static str)]| {
+            let mut message = Message::from("m");
+            message.set_metadata(Some(MessageMetadata::new(
+                properties
+                    .iter()
+                    .map(|&(name, value)| (Frame::from(name), Frame::from(value))),
+            )));
+            message.source_fd()
+        };
+        assert_eq!(Message::from("m").source_fd(), None, "no metadata");
+        assert_eq!(with(&[("Peer-Address", "::1")]), None, "no descriptor");
+        assert_eq!(with(&[("__fd", "17")]), Some(17));
+        assert_eq!(with(&[("__fd", "seventeen")]), None);
     }
 
     #[test]

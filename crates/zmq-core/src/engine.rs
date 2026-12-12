@@ -1392,15 +1392,22 @@ fn deliver(
 }
 
 /// What `zmq_msg_gets` reads on every message from this connection, built
-/// once as libzmq's `stream_engine_base_t` builds it: the peer's IP address
-/// over TCP, then what ZAP returned, then the peer's READY properties, the
-/// first of two with the same name kept. Empty if there is nothing, as
-/// libzmq then attaches none.
+/// once as libzmq's `stream_engine_base_t` builds it: the peer's address and
+/// the connection's descriptor where it has an address, then what ZAP returned, then the
+/// peer's READY properties, the first of two with the same name kept. Empty
+/// if there is nothing, as libzmq then attaches none.
 fn connection_metadata(stream: &Stream, established: &Established) -> MessageMetadata {
     let mut properties = Vec::new();
     let address = stream.zap_address();
     if !address.is_empty() {
         properties.push((Frame::from("Peer-Address"), Frame::from(address)));
+        // The private property behind libzmq's deprecated `ZMQ_SRCFD`,
+        // which it sets wherever it sets the address.
+        #[cfg(unix)]
+        properties.push((
+            Frame::from("__fd"),
+            Frame::from(stream.raw_fd().to_string()),
+        ));
     }
     if let Some(authenticated) = &established.authenticated {
         properties.push((Frame::from("User-Id"), authenticated.user_id.clone()));

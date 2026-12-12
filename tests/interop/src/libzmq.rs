@@ -139,6 +139,7 @@ unsafe extern "C" {
     fn zmq_msg_more(msg: *const RawMsg) -> c_int;
     fn zmq_msg_close(msg: *mut RawMsg) -> c_int;
     fn zmq_msg_gets(msg: *const RawMsg, property: *const c_char) -> *const c_char;
+    fn zmq_msg_get(msg: *const RawMsg, property: c_int) -> c_int;
     fn zmq_errno() -> c_int;
     fn zmq_has(capability: *const c_char) -> c_int;
     fn zmq_version(major: *mut c_int, minor: *mut c_int, patch: *mut c_int);
@@ -1171,6 +1172,14 @@ impl Msg {
         // SAFETY: a non-null result is a NUL-terminated string.
         let value = unsafe { CStr::from_ptr(value) };
         Some(value.to_string_lossy().into_owned())
+    }
+
+    /// The descriptor of the connection the message arrived on
+    /// (`zmq_msg_get` of the deprecated `ZMQ_SRCFD`), or -1.
+    pub fn source_fd(&self) -> i32 {
+        const ZMQ_SRCFD: c_int = 2;
+        // SAFETY: `self.0` is an initialized message.
+        unsafe { zmq_msg_get(&self.0, ZMQ_SRCFD) }
     }
 
     /// Whether more frames of the message follow this one.

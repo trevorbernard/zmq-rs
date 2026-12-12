@@ -25,7 +25,7 @@ zmq-pipe.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 # sched_setaffinity, for a context's thread affinity.
-rustix = { workspace = true, features = ["thread"] }
+rustix = { workspace = true, features = ["net", "thread"] }
 
 [target.'cfg(unix)'.dependencies]
 # EINPROGRESS, to tell a non-blocking connect under way from a failure.
