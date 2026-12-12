@@ -257,6 +257,10 @@ pub struct ConnectionConfig {
     /// The SOCKS5 proxy TCP connections are made through
     /// (`ZMQ_SOCKS_PROXY`), none by default.
     pub socks_proxy: Option<SocksProxy>,
+    /// Which I/O threads may serve what is bound or connected
+    /// (`ZMQ_AFFINITY`): bit 0 is the first thread. Zero, the default,
+    /// is any of them.
+    pub affinity: u64,
     /// How long a TCP connect may take before the attempt is given up
     /// and retried (`ZMQ_CONNECT_TIMEOUT`). `None` or zero, the default,
     /// leaves it to the system.
@@ -943,6 +947,7 @@ impl ConnectionConfig {
             backlog: 100,
             socks_proxy: None,
             connect_timeout: None,
+            affinity: 0,
             reconnect_stop: ReconnectStop::default(),
             metadata: Metadata::new(),
             hello_message: Frame::new(),
@@ -962,7 +967,7 @@ impl Context {
     }
 
     /// A context with `threads` I/O threads. With none, as libzmq allows,
-    /// it serves `inproc` alone: see [`has_io_threads`](Self::has_io_threads).
+    /// it serves `inproc` alone: see [`has_io_thread_for`](Self::has_io_thread_for).
     pub fn with_io_threads(threads: usize) -> io::Result<Self> {
         Self::with_threads(threads, &ThreadOptions::default())
     }
@@ -1163,7 +1168,7 @@ impl Context {
             .emit(Ends::bound(&endpoint), EventKind::Listening);
         let (writer, connections) = accept_queue(config.socket_type);
         let (closing, closed) = mpsc::channel();
-        self.io_thread()
+        self.io_thread(config.affinity)
             .send(IoCommand::Listen(Box::new(ListenRequest {
                 listener,
                 config,
@@ -1317,7 +1322,7 @@ impl Context {
     pub(crate) fn connect_to(&self, addr: Address, mut config: ConnectionConfig) -> Connection {
         config.zap_handler = self.zap_handler();
         let (connection, pipes) = SessionPipes::new(&config);
-        self.io_thread()
+        self.io_thread(config.affinity)
             .send(IoCommand::Connect(Box::new(ConnectRequest {
                 addr,
                 config,
@@ -1337,7 +1342,7 @@ impl Context {
     ) -> Accepted {
         config.zap_handler = self.zap_handler();
         let (writer, connections) = accept_queue(config.socket_type);
-        self.io_thread()
+        self.io_thread(config.affinity)
             .send(IoCommand::Connect(Box::new(ConnectRequest {
                 addr,
                 config,
@@ -1381,21 +1386,45 @@ impl Context {
         self.inner.io_threads.iter().any(IoThread::forked)
     }
 
-    /// Whether the context can bind and connect over `tcp` and `ipc`,
-    /// which only `inproc` does without an I/O thread. Callers check
-    /// before binding or connecting: libzmq's `EMTHREAD`.
-    pub fn has_io_threads(&self) -> bool {
-        !self.inner.io_threads.is_empty()
+    /// Whether the context can bind and connect over `tcp` and `ipc` for
+    /// a socket with `affinity`, which only `inproc` does without an I/O
+    /// thread. Callers check before binding or connecting: libzmq's
+    /// `EMTHREAD`, for a context without threads and for an affinity to
+    /// none of those it has.
+    pub fn has_io_thread_for(&self, affinity: u64) -> bool {
+        self.allowed(affinity).next().is_some()
     }
 
-    /// The next I/O thread, round robin.
-    fn io_thread(&self) -> &IoThread {
-        let threads = &self.inner.io_threads;
+    /// The I/O threads `affinity` allows, as libzmq's
+    /// `choose_io_thread`: all of them for zero, and else those whose
+    /// bit is set.
+    fn allowed(&self, affinity: u64) -> impl Iterator<Item = &IoThread> + Clone {
+        self.inner
+            .io_threads
+            .iter()
+            .enumerate()
+            .filter(move |&(index, _)| {
+                let bit = u32::try_from(index)
+                    .ok()
+                    .and_then(|index| 1u64.checked_shl(index));
+                affinity == 0 || bit.is_some_and(|bit| affinity & bit != 0)
+            })
+            .map(|(_, thread)| thread)
+    }
+
+    /// The next of the I/O threads `affinity` allows, round robin.
+    fn io_thread(&self, affinity: u64) -> &IoThread {
+        let allowed = self.allowed(affinity);
+        let count = allowed.clone().count();
         assert!(
-            !threads.is_empty(),
-            "a context without I/O threads serves inproc alone"
+            count > 0,
+            "a context without an I/O thread for a socket serves it inproc alone"
         );
-        &threads[self.inner.next.fetch_add(1, Ordering::Relaxed) % threads.len()]
+        let next = self.inner.next.fetch_add(1, Ordering::Relaxed);
+        allowed
+            .clone()
+            .nth(next % count)
+            .expect("fewer than there are")
     }
 }
 
@@ -1965,5 +1994,48 @@ mod tests {
         };
         let err = Context::with_threads(1, &options).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// As libzmq's `choose_io_thread`.
+    #[test]
+    fn an_affinity_allows_the_threads_whose_bits_it_has() {
+        let context = Context::with_io_threads(3).unwrap();
+        let threads = &context.inner.io_threads;
+        let allowed = |affinity: u64| -> Vec<usize> {
+            context
+                .allowed(affinity)
+                .map(|thread| {
+                    threads
+                        .iter()
+                        .position(|other| std::ptr::eq(thread, other))
+                        .unwrap()
+                })
+                .collect()
+        };
+        assert_eq!(allowed(0), [0, 1, 2]);
+        assert_eq!(allowed(0b001), [0]);
+        assert_eq!(allowed(0b110), [1, 2]);
+        assert_eq!(allowed(0b1000), [] as [usize; 0]);
+        assert_eq!(allowed(u64::MAX), [0, 1, 2]);
+        assert!(context.has_io_thread_for(0b100));
+        assert!(!context.has_io_thread_for(0b1000));
+        assert!(!Context::with_io_threads(0).unwrap().has_io_thread_for(0));
+
+        // Each of those allowed takes its turn, and no other.
+        let turns = |affinity: u64| -> Vec<usize> {
+            (0..4)
+                .map(|_| {
+                    let chosen = context.io_thread(affinity);
+                    threads
+                        .iter()
+                        .position(|other| std::ptr::eq(chosen, other))
+                        .unwrap()
+                })
+                .collect()
+        };
+        let mut both = turns(0b101);
+        both.sort_unstable();
+        assert_eq!(both, [0, 0, 2, 2]);
+        assert_eq!(turns(0b010), [1, 1, 1, 1]);
     }
 }

@@ -103,3 +103,46 @@ fn a_thread_name_prefix_libzmq_refuses_makes_no_context() {
     }
     Context::with_options(ContextOptions::new().thread_name_prefix("0123456789abcdef")).unwrap();
 }
+
+/// As libzmq's `EMTHREAD` for a socket kept to threads its context does
+/// not have.
+#[test]
+fn an_affinity_to_no_thread_of_the_context_serves_inproc_alone() {
+    let context = Context::with_io_threads(2).unwrap();
+    for (affinity, served) in [(0, true), (0b01, true), (0b10, true), (0b100, false)] {
+        let mut pull = context
+            .socket_with::<Pull>(SocketOptions::new().affinity(affinity))
+            .unwrap();
+        let mut push = context
+            .socket_with::<Push>(SocketOptions::new().affinity(affinity))
+            .unwrap();
+        pull.bind(format!("inproc://affinity-{affinity}")).unwrap();
+        push.connect(format!("inproc://affinity-{affinity}"))
+            .unwrap();
+        let bound = pull.bind(free_endpoint());
+        let connected = push.connect(free_endpoint());
+        assert_eq!(bound.is_ok(), served, "{affinity:#b}: {bound:?}");
+        assert_eq!(connected.is_ok(), served, "{affinity:#b}: {connected:?}");
+        if !served {
+            assert!(matches!(bound, Err(Error::NoIoThread)), "{bound:?}");
+            assert!(matches!(connected, Err(Error::NoIoThread)), "{connected:?}");
+        }
+    }
+    // A thread past the 64th has no bit to be asked for by.
+    let none = Context::with_io_threads(0).unwrap();
+    let mut pull = none
+        .socket_with::<Pull>(SocketOptions::new().affinity(u64::MAX))
+        .unwrap();
+    assert!(matches!(pull.bind(free_endpoint()), Err(Error::NoIoThread)));
+}
+
+#[test]
+fn an_affinity_set_on_a_socket_is_for_binds_made_after() {
+    let context = Context::new().unwrap();
+    let mut pull = context.socket::<Pull>().unwrap();
+    pull.bind(free_endpoint()).unwrap();
+    pull.set_affinity(0b10);
+    assert!(matches!(pull.bind(free_endpoint()), Err(Error::NoIoThread)));
+    pull.set_affinity(0);
+    pull.bind(free_endpoint()).unwrap();
+}

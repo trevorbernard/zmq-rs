@@ -165,6 +165,7 @@ pub struct SocketOptions {
     pub(crate) tcp_max_retransmit: Option<Duration>,
     /// `None` or zero is the system's.
     pub(crate) connect_timeout: Option<Duration>,
+    pub(crate) affinity: u64,
     pub(crate) socks_proxy: Option<SocksProxy>,
     /// `None` is the context's.
     pub(crate) ipv6: Option<bool>,
@@ -198,6 +199,7 @@ impl Default for SocketOptions {
             recv_buffer: None,
             tcp_max_retransmit: None,
             connect_timeout: None,
+            affinity: 0,
             socks_proxy: None,
             ipv6: None,
             handshake_timeout: Some(Duration::from_secs(30)),
@@ -402,6 +404,28 @@ impl SocketOptions {
     #[must_use]
     pub fn tcp_max_retransmit(mut self, limit: Duration) -> Self {
         self.tcp_max_retransmit = Some(limit);
+        self
+    }
+
+    /// Which of the context's I/O threads may serve the socket's binds
+    /// and connects (`ZMQ_AFFINITY`): bit 0 stands for the first thread,
+    /// bit 1 for the second, and so on. Zero, the default, is any of
+    /// them. A bind or connect over `tcp` or `ipc` fails with
+    /// [`Error::NoIoThread`] if the context has none of the threads
+    /// asked for, as in libzmq.
+    ///
+    /// ```
+    /// use zmq::{Context, Pull, SocketOptions};
+    ///
+    /// let context = Context::with_io_threads(2)?;
+    /// // Served by the second thread alone.
+    /// let mut jobs = context.socket_with::<Pull>(SocketOptions::new().affinity(0b10))?;
+    /// jobs.bind("tcp://127.0.0.1:*")?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn affinity(mut self, threads: u64) -> Self {
+        self.affinity = threads;
         self
     }
 

@@ -366,12 +366,13 @@ impl Peers {
         endpoint
     }
 
-    /// The configuration new connections use.
-    /// Whether the context has an I/O thread for `tcp` and `ipc`.
+    /// Whether the context has an I/O thread for `tcp` and `ipc` that
+    /// the socket's affinity allows.
     pub fn has_io_threads(&self) -> bool {
-        self.context.has_io_threads()
+        self.context.has_io_thread_for(self.config.affinity)
     }
 
+    /// The configuration new connections use.
     pub fn config_mut(&mut self) -> &mut ConnectionConfig {
         &mut self.config
     }

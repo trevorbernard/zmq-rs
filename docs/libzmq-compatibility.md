@@ -154,7 +154,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 
 | libzmq | zmq-rs | Status |
 |---|---|---|
-| `ZMQ_AFFINITY` | | Gap |
+| `ZMQ_AFFINITY` | `SocketOptions::affinity`, `Socket::set_affinity` | Same; Verified on Linux for the thread that serves a connection, made or accepted, and anywhere for an affinity to no thread the context has (`tests/interop/tests/ctx_options.rs`) |
 | `ZMQ_ROUTING_ID` (`ZMQ_IDENTITY`) | `SocketOptions::identity`, `set_identity` | Same; Verified for a leading zero octet (`tests/interop/tests/router.rs`). An empty one, libzmq's `EINVAL`, is accepted as none |
 | `ZMQ_SUBSCRIBE`, `ZMQ_UNSUBSCRIBE` | `subscribe`, `unsubscribe` | Same |
 | `ZMQ_SNDBUF`, `ZMQ_RCVBUF` | `send_buffer`, `recv_buffer`, `set_send_buffer`, `set_recv_buffer` | Same; Verified on Linux for a listener and both ends of a connection (`tests/interop/tests/tcp_options.rs`) |

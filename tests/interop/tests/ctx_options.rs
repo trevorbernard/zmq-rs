@@ -1,7 +1,8 @@
 //! A context's options, compared with libzmq's: how many sockets it may
 //! have open (`ZMQ_MAX_SOCKETS`), whether its sockets linger
 //! (`ZMQ_BLOCKY`), and what its I/O threads are named and where they run
-//! (`ZMQ_THREAD_NAME_PREFIX`, `ZMQ_THREAD_AFFINITY_CPU_ADD`).
+//! (`ZMQ_THREAD_NAME_PREFIX`, `ZMQ_THREAD_AFFINITY_CPU_ADD`); and which of
+//! them serve a socket (`ZMQ_AFFINITY`).
 
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
@@ -304,4 +305,165 @@ mod threads {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+
+    /// How often each I/O thread named after `prefix` has stopped to
+    /// wait, by its number: a thread with nothing to serve does not.
+    fn waits(prefix: &str) -> Vec<u64> {
+        let mut waits = Vec::new();
+        for task in std::fs::read_dir("/proc/self/task").unwrap() {
+            let task = task.unwrap().path();
+            let (Ok(name), Ok(status)) = (
+                std::fs::read_to_string(task.join("comm")),
+                std::fs::read_to_string(task.join("status")),
+            ) else {
+                continue;
+            };
+            let Some(number) = name.trim().strip_prefix(&format!("{prefix}/ZMQbg/IO/")) else {
+                continue;
+            };
+            let count = status
+                .lines()
+                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+                .and_then(|count| count.trim().parse().ok())
+                .expect("a count of waits");
+            waits.push((number.parse::<usize>().unwrap(), count));
+        }
+        waits.sort_unstable();
+        waits.into_iter().map(|(_, count)| count).collect()
+    }
+
+    /// How much more each thread waited while `traffic` ran, once the
+    /// threads have settled.
+    fn waited_during(prefix: &str, traffic: impl FnOnce()) -> Vec<u64> {
+        std::thread::sleep(Duration::from_millis(100));
+        let before = waits(prefix);
+        traffic();
+        let after = waits(prefix);
+        after
+            .iter()
+            .zip(before)
+            .map(|(after, before)| after - before)
+            .collect()
+    }
+
+    const ROUNDS: u64 = 100;
+
+    /// The one thread of two that served the traffic, if only one did.
+    fn only_busy(waited: &[u64]) -> Option<usize> {
+        match *waited {
+            [busy, idle] if busy >= ROUNDS / 2 && idle <= 3 => Some(0),
+            [idle, busy] if busy >= ROUNDS / 2 && idle <= 3 => Some(1),
+            _ => None,
+        }
+    }
+
+    fn their_busy_thread(prefix: &str, affinity: u64, binds: bool) -> Option<usize> {
+        let context = libzmq::Context::with_io_threads(2);
+        context.set_thread_name_prefix(prefix.as_bytes()).unwrap();
+        let measured = Socket::in_context(&context, Kind::Pair);
+        measured.set_bytes_option(option::AFFINITY, &affinity.to_ne_bytes());
+        let other = Socket::new(Kind::Pair);
+        if binds {
+            other.connect(measured.bind_loopback());
+        } else {
+            measured.connect(other.bind_loopback());
+        }
+        measured.send(&[b"hello"]).unwrap();
+        other.recv().unwrap();
+        only_busy(&waited_during(prefix, || {
+            for _ in 0..ROUNDS {
+                measured.send(&[b"ping"]).unwrap();
+                other.recv().unwrap();
+                other.send(&[b"pong"]).unwrap();
+                measured.recv().unwrap();
+            }
+        }))
+    }
+
+    fn our_busy_thread(prefix: &str, affinity: u64, binds: bool) -> Option<usize> {
+        use zmq::{Pair, SocketOptions};
+
+        let context = Context::with_options(
+            ContextOptions::new()
+                .io_threads(2)
+                .thread_name_prefix(prefix),
+        )
+        .unwrap();
+        let mut measured = context
+            .socket_with::<Pair>(SocketOptions::new().affinity(affinity))
+            .unwrap();
+        let mut other = Context::new().unwrap().socket::<Pair>().unwrap();
+        if binds {
+            other
+                .connect(measured.bind("tcp://127.0.0.1:*").unwrap())
+                .unwrap();
+        } else {
+            measured
+                .connect(other.bind("tcp://127.0.0.1:*").unwrap())
+                .unwrap();
+        }
+        measured.send("hello").unwrap();
+        other.recv().unwrap();
+        only_busy(&waited_during(prefix, || {
+            for _ in 0..ROUNDS {
+                measured.send("ping").unwrap();
+                other.recv().unwrap();
+                other.send("pong").unwrap();
+                measured.recv().unwrap();
+            }
+        }))
+    }
+
+    #[test]
+    fn a_socket_s_connections_are_served_by_the_thread_of_its_affinity_for_both() {
+        if !libzmq::has_drafts() {
+            return;
+        }
+        for (affinity, thread) in [(0b01, 0), (0b10, 1), (0b110, 1)] {
+            for binds in [false, true] {
+                assert_eq!(
+                    their_busy_thread("T", affinity, binds),
+                    Some(thread),
+                    "{affinity:#b}, bound {binds}"
+                );
+                assert_eq!(
+                    our_busy_thread("U", affinity, binds),
+                    Some(thread),
+                    "{affinity:#b}, bound {binds}"
+                );
+            }
+        }
+    }
+}
+
+/// A socket kept to threads its context does not have is one of a context
+/// without threads.
+#[test]
+fn an_affinity_to_no_thread_the_context_has_serves_inproc_alone_for_both() {
+    let no_thread = |made: std::io::Result<()>| {
+        made.is_err_and(|err| libzmq::errno(&err) == Some(libzmq::EMTHREAD))
+    };
+    let their_context = libzmq::Context::with_io_threads(2);
+    let theirs = Socket::in_context(&their_context, Kind::Pair);
+    theirs.set_bytes_option(option::AFFINITY, &0b100u64.to_ne_bytes());
+    assert!(no_thread(theirs.try_bind(&free_endpoint())));
+    assert!(no_thread(theirs.try_connect(&free_endpoint())));
+    theirs.try_bind("inproc://theirs").unwrap();
+
+    let our_context = Context::with_io_threads(2).unwrap();
+    let mut ours = our_context
+        .socket_with::<zmq::Pair>(zmq::SocketOptions::new().affinity(0b100))
+        .unwrap();
+    assert!(matches!(ours.bind(free_endpoint()), Err(Error::NoIoThread)));
+    assert!(matches!(
+        ours.connect(free_endpoint()),
+        Err(Error::NoIoThread)
+    ));
+    ours.bind("inproc://ours").unwrap();
+
+    // Changed, it is for what is bound from then on.
+    ours.set_affinity(0b10);
+    ours.bind(free_endpoint()).unwrap();
+    theirs.set_bytes_option(option::AFFINITY, &0b10u64.to_ne_bytes());
+    theirs.try_bind(&free_endpoint()).unwrap();
 }

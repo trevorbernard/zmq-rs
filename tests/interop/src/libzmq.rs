@@ -56,6 +56,8 @@ const ZMQ_DONTWAIT: c_int = 1;
 /// [`Socket::set_bytes_option`]; those marked draft need a libzmq with
 /// drafts.
 pub mod option {
+    /// A `uint64_t`: set with `set_bytes_option`.
+    pub const AFFINITY: i32 = 4;
     pub const SNDBUF: i32 = 11;
     pub const RCVBUF: i32 = 12;
     pub const IPV4ONLY: i32 = 31;
@@ -199,6 +201,9 @@ fn last_error() -> io::Error {
         message: message.to_string_lossy().into_owned(),
     })
 }
+
+/// libzmq's `EMTHREAD`: no I/O thread is available.
+pub const EMTHREAD: i32 = 156_384_712 + 54;
 
 /// The `errno` libzmq failed with, if `err` is a failure of its own.
 pub fn errno(err: &io::Error) -> Option<i32> {

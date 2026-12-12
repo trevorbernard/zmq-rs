@@ -882,6 +882,7 @@ impl<T: SocketType> Socket<T> {
             socks_proxy: options.socks_proxy.map(|proxy| proxy.0),
             handshake_timeout: options.handshake_timeout,
             connect_timeout: options.connect_timeout,
+            affinity: options.affinity,
             ..ConnectionConfig::new(T::KIND)
         };
         Self {
@@ -1036,6 +1037,13 @@ impl<T: SocketType> Socket<T> {
     /// libzmq.
     pub fn set_tcp_max_retransmit(&mut self, limit: Duration) {
         self.peers.config_mut().tcp.max_retransmit = Some(limit);
+    }
+
+    /// Changes [`SocketOptions::affinity`] for binds and connects made
+    /// from now on. Those already made stay on their threads, as in
+    /// libzmq.
+    pub fn set_affinity(&mut self, threads: u64) {
+        self.peers.config_mut().affinity = threads;
     }
 
     /// Changes [`SocketOptions::connect_timeout`] for connects made from
