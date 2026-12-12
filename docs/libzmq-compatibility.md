@@ -267,8 +267,8 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_z85_encode`, `zmq_z85_decode` | `z85::encode`, `z85::decode` | Same; Verified, the refused empty text included (`tests/interop/tests/utilities.rs`) |
 | `zmq_curve_keypair`, `zmq_curve_public` | `Keypair::generate`, `Keypair::from_secret`; a secret key as Z85 is `SecretKey::expose_z85` | Same; Verified, each deriving the public key of the other's secret (`tests/interop/tests/utilities.rs`); Exception for a key of the wrong length |
 | `zmq_join`, `zmq_leave`, `zmq_connect_peer` (d) | `join`, `leave`, `connect_peer` | Same |
-| `zmq_has` | `has`: `ipc` on Unix, `curve`, and `draft` with the feature | Same; Verified (`tests/interop/tests/utilities.rs`) |
-| `zmq_version` | `version`, this crate's: each reports its own | Same |
+| `zmq_has` | `has`: `ipc` on Unix, `curve`, and `draft` with the feature | Same; Verified (`tests/interop/tests/utilities.rs`, and libzmq's `capabilities`, ported) |
+| `zmq_version` | `version`, this crate's: each reports its own | Same; Verified by libzmq's `ancillaries`, ported |
 | `zmq_errno`, `zmq_strerror`, `zmq_atomic_counter_*`, `zmq_stopwatch_*`, `zmq_sleep`, `zmq_threadstart`, `zmq_threadclose` | | N/A |
 | The ZAP handler at `inproc://zeromq.zap.01`, consulted by every socket of the context | A REP or ROUTER bound there, which reads and writes RFC 27's frames, or `ZapRequest` and `ZapReply` made from them | Same; Verified for the request's frames, a reply's effect and a SERVER bound there, which never answers (`tests/interop/tests/zap_handler.rs`), and for a handler that answers wrongly or not at all by libzmq's `security_zap`, ported |
 | A peer's address, in a ZAP request and as `Peer-Address` | `ZapRequest::address`, `Message::property("Peer-Address")` | Same; Verified over TCP (its IP) and, on Linux, over IPC, where both give `localhost:uid:gid:pid`: the name glibc gives any Unix socket, then the peer's `SO_PEERCRED` (`tests/interop/tests/ipc.rs`, `metadata.rs`). Unverified off Linux, where zmq-rs gives an IPC peer no address and libzmq's depends on the system's `getnameinfo` and `LOCAL_PEERCRED`, and against a libzmq built with musl, whose `getnameinfo` names no Unix socket |
@@ -308,10 +308,11 @@ known to fall short of the bar:
   - an option on any socket type but the one named in its row
 - **libzmq's tests, as ported** (`crates/zmq/tests/libzmq/`), read
   against the Reference's on 2026-11-22, `unbind_wildcard` and
-  `ctx_options` on 2026-12-12. Of 84, 49 have every case and
+  `ctx_options` on 2026-12-12. Of 88, 51 have every case and
   assert what libzmq's assert. The others, by what keeps them from it:
   - **Cases left out**, for a Gap, an Exclusion or the API's shape:
     `poller` (7 of 49), `monitor` (6 of 10), `use_fd`,
+    `system` (1 of 2), `ancillaries` (1 of 2),
     `radio_dish` (10 of 16), `ctx_options` (6 of 10), `router_notify`,
     `connect_rid`,
     `router_mandatory`, `security_curve`, `pair_tcp`,

@@ -9,9 +9,11 @@
 mod support;
 
 mod abstract_ipc;
+mod ancillaries;
 mod base85;
 mod bind_after_connect_tcp;
 mod bind_src_address;
+mod capabilities;
 mod conflate;
 mod connect_resolve;
 mod connect_rid;
@@ -69,6 +71,7 @@ mod spec_rep;
 mod spec_req;
 mod spec_router;
 mod sub_forward;
+mod system;
 mod term_endpoint;
 mod timeo;
 mod unbind_wildcard;

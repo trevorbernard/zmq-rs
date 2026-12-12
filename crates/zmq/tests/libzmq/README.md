@@ -23,9 +23,9 @@ comment names it and why: a copy of another test's body tells nothing.
 
 ## Not ported
 
-Of 139 tests, 85 are ported and these 54 are left out. Some of the
+Of 139 tests, 88 are ported and these 51 are left out. Some of the
 ported ones lack cases, for the same reasons: `poller`, `monitor`,
-`radio_dish` and `ctx_options`.
+`radio_dish`, `ctx_options`, `system` and `ancillaries`.
 
 **Gaps**, features zmq-rs does not have yet:
 
@@ -35,9 +35,7 @@ ported ones lack cases, for the same reasons: `poller`, `monitor`,
 | `zmq_ppoll` | `zmq_ppoll_fd`, `zmq_ppoll_signals` |
 | Draft sockets used from several threads | `thread_safe` |
 
-**Portable, and not ported yet:** `issue_566`, `sodium`, and four whose
-features zmq-rs has since gained: `system`, `setsockopt`,
-`capabilities` and `ancillaries`. `srcfd` asks the system about a raw
+**Portable, and not ported yet:** `issue_566` and `sodium`. `srcfd` asks the system about a raw
 descriptor, which needs `unsafe`; `tests/interop/tests/metadata.rs`
 covers it. `fork` and `ctx_destroy` are covered by tests of our own,
 `crates/zmq/tests/fork.rs` and `terminated.rs`, not by ports.
@@ -55,7 +53,9 @@ covers it. `fork` and `ctx_destroy` are covered by tests of our own,
 | Timers | `timers` |
 
 **libzmq's C API rather than behavior:** `msg_ffn`, `msg_flags`,
-`msg_init`, `getsockopt_memset`, `socket_null`, `iov`, `atomics`.
+`msg_init`, `getsockopt_memset`, `socket_null`, `iov`, `atomics`, and
+`setsockopt`, each of whose cases reads an option back with
+`zmq_getsockopt`, which zmq-rs has no call for.
 
 **Fuzzers,** covered by `fuzz/`: `bind_fuzzer`, `bind_null_fuzzer`,
 `bind_curve_fuzzer`, `connect_fuzzer`, `connect_null_fuzzer` and
