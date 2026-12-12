@@ -181,25 +181,46 @@ mod threads {
         let _ours =
             Context::with_options(ContextOptions::new().io_threads(2).thread_name_prefix("U"))
                 .unwrap();
-        let theirs = names(io_threads("T/"));
-        assert_eq!(theirs, ["ZMQbg/IO/0", "ZMQbg/IO/1"]);
-        assert_eq!(names(io_threads("U/")), theirs);
+        let named = vec!["ZMQbg/IO/0".to_owned(), "ZMQbg/IO/1".to_owned()];
+        settles(|| names(io_threads("T/")), &named);
+        settles(|| names(io_threads("U/")), &named);
+    }
+
+    /// Waits until `seen` gives `wanted`: a thread names itself once it
+    /// runs, in both libraries.
+    fn settles<T: PartialEq + std::fmt::Debug>(seen: impl Fn() -> T, wanted: &T) {
+        let started = Instant::now();
+        loop {
+            let now = seen();
+            if now == *wanted {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{now:?}, not {wanted:?}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
     fn both_name_their_io_threads_alike_without_a_prefix() {
-        let ours = Context::with_io_threads(2).unwrap();
-        let named = |name: &str| {
-            threads()
-                .iter()
-                .filter(|(thread, _)| thread == name)
-                .count()
+        let named = || {
+            let count = |name: &str| {
+                threads()
+                    .iter()
+                    .filter(|(thread, _)| thread == name)
+                    .count()
+            };
+            (count("ZMQbg/IO/0"), count("ZMQbg/IO/1"))
         };
-        assert_eq!((named("ZMQbg/IO/0"), named("ZMQbg/IO/1")), (1, 1));
+        let ours = Context::with_io_threads(2).unwrap();
+        settles(named, &(1, 1));
+        // Dropped, its threads have ended.
         drop(ours);
-        assert_eq!((named("ZMQbg/IO/0"), named("ZMQbg/IO/1")), (0, 0));
+        assert_eq!(named(), (0, 0));
         let _theirs = their_context(|_| {});
-        assert_eq!((named("ZMQbg/IO/0"), named("ZMQbg/IO/1")), (1, 1));
+        settles(named, &(1, 1));
     }
 
     /// Linux keeps 15 octets of a thread's name.
@@ -216,9 +237,10 @@ mod threads {
                 .thread_name_prefix("ourownprefix"),
         )
         .unwrap();
-        let theirs = names(io_threads("theirprefix1"));
-        assert_eq!(theirs, ["/ZM", "/ZM", "/ZM"], "the reaper's among them");
-        assert_eq!(names(io_threads("ourownprefix")), ["/ZM", "/ZM"]);
+        let cut = |count: usize| vec!["/ZM".to_owned(); count];
+        // The reaper's is among libzmq's.
+        settles(|| names(io_threads("theirprefix1")), &cut(3));
+        settles(|| names(io_threads("ourownprefix")), &cut(2));
     }
 
     #[test]

@@ -18,7 +18,7 @@
 //! whose option numbers have no counterpart.
 
 use std::net::TcpListener;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zmq::{Context, ContextOptions, Push, Router};
 use zmq_test_ports::free_endpoint;
@@ -35,13 +35,20 @@ fn ctx_thread_opts() {
     .unwrap();
     #[cfg(target_os = "linux")]
     {
-        // The 15 octets Linux keeps of a name are the prefix.
-        let named = std::fs::read_dir("/proc/self/task")
-            .unwrap()
-            .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
-            .filter(|name| name.trim() == "MyPrefix9012345")
-            .count();
-        assert_eq!(named, 1);
+        // The 15 octets Linux keeps of a name are the prefix. The thread
+        // names itself once it runs.
+        let named = || {
+            std::fs::read_dir("/proc/self/task")
+                .unwrap()
+                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+                .filter(|name| name.trim() == "MyPrefix9012345")
+                .count()
+        };
+        let started = Instant::now();
+        while named() != 1 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     drop(context);
 }
