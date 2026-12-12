@@ -59,6 +59,9 @@ pub mod option {
     /// A `uint64_t`: set with `set_bytes_option`.
     pub const AFFINITY: i32 = 4;
     pub const SNDBUF: i32 = 11;
+    pub const TCP_KEEPALIVE: i32 = 34;
+    /// A string: set with `set_bytes_option`, cleared with `clear_option`.
+    pub const BINDTODEVICE: i32 = 92;
     pub const RCVBUF: i32 = 12;
     pub const IPV4ONLY: i32 = 31;
     pub const ROUTER_MANDATORY: i32 = 33;
@@ -408,6 +411,14 @@ impl Socket {
     /// Sets `option`, one of [`option`]'s, to `value`.
     pub fn set_bytes_option(&self, option: i32, value: &[u8]) {
         self.set_bytes(option, value);
+    }
+
+    /// Sets a string option to nothing, which libzmq takes only as no
+    /// value at all: an empty one with a pointer is `EINVAL`.
+    pub fn clear_option(&self, option: i32) {
+        // SAFETY: libzmq reads nothing of a value of no length.
+        let rc = unsafe { zmq_setsockopt(self.raw.as_ptr(), option, std::ptr::null(), 0) };
+        check(rc).unwrap_or_else(|err| panic!("zmq_setsockopt({option}): {err}"));
     }
 
     /// Sets `option` to `value`, or says why libzmq would not.

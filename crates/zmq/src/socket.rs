@@ -951,16 +951,18 @@ impl<T: SocketType> Socket<T> {
         self.peers.config_mut().immediate = immediate;
     }
 
-    /// Changes [`SocketOptions::max_message_size`] for binds and connects made from
-    /// now on. Those already made keep what they had, as in libzmq.
-    pub fn set_max_message_size(&mut self, octets: u64) {
-        self.peers.config_mut().max_message_size = Some(octets);
+    /// Changes [`SocketOptions::max_message_size`] for binds and connects
+    /// made from now on; `None` is no limit again, libzmq's -1. Those
+    /// already made keep what they had, as in libzmq.
+    pub fn set_max_message_size(&mut self, octets: Option<u64>) {
+        self.peers.config_mut().max_message_size = octets;
     }
 
     /// Changes [`SocketOptions::max_multipart_size`] for binds and connects
-    /// made from now on. Those already made keep what they had.
-    pub fn set_max_multipart_size(&mut self, octets: u64) {
-        self.peers.config_mut().max_multipart_size = Some(octets);
+    /// made from now on; `None` is no limit again. Those already made
+    /// keep what they had.
+    pub fn set_max_multipart_size(&mut self, octets: Option<u64>) {
+        self.peers.config_mut().max_multipart_size = octets;
     }
 
     /// Changes [`SocketOptions::message_properties`] for binds and connects made from
@@ -988,16 +990,18 @@ impl<T: SocketType> Socket<T> {
         self.peers.config_mut().zap_enforce_domain = enforce;
     }
 
-    /// Changes [`SocketOptions::heartbeat`] for binds and connects made from
-    /// now on. Those already made keep what they had, as in libzmq.
-    pub fn set_heartbeat(&mut self, heartbeat: crate::Heartbeat) {
-        self.peers.config_mut().heartbeat = Some(heartbeat);
+    /// Changes [`SocketOptions::heartbeat`] for binds and connects made
+    /// from now on; `None` is no heartbeats again, libzmq's interval of
+    /// zero. Those already made keep what they had, as in libzmq.
+    pub fn set_heartbeat(&mut self, heartbeat: Option<crate::Heartbeat>) {
+        self.peers.config_mut().heartbeat = heartbeat;
     }
 
-    /// Changes [`SocketOptions::tcp_keepalive`] for binds and connects made from
-    /// now on. Those already made keep what they had, as in libzmq.
-    pub fn set_tcp_keepalive(&mut self, keepalive: crate::TcpKeepalive) {
-        self.peers.config_mut().tcp_keepalive = Some(keepalive);
+    /// Changes [`SocketOptions::tcp_keepalive`] for binds and connects
+    /// made from now on; `None` leaves probes to the system again,
+    /// libzmq's -1. Those already made keep what they had, as in libzmq.
+    pub fn set_tcp_keepalive(&mut self, keepalive: Option<crate::TcpKeepalive>) {
+        self.peers.config_mut().tcp_keepalive = keepalive;
     }
 
     /// Changes [`SocketOptions::backlog`] for binds made from now on. Those
@@ -1012,10 +1016,11 @@ impl<T: SocketType> Socket<T> {
         self.peers.config_mut().tcp.type_of_service = type_of_service;
     }
 
-    /// Changes [`SocketOptions::bind_to_device`] for binds and connects made from
-    /// now on. Those already made keep what they had, as in libzmq.
-    pub fn set_bind_to_device(&mut self, device: impl Into<String>) {
-        self.peers.config_mut().tcp.bind_to_device = Some(device.into());
+    /// Changes [`SocketOptions::bind_to_device`] for binds and connects
+    /// made from now on; `None` is no interface again, libzmq's empty
+    /// string. Those already made keep what they had, as in libzmq.
+    pub fn set_bind_to_device(&mut self, device: Option<&str>) {
+        self.peers.config_mut().tcp.bind_to_device = device.map(str::to_owned);
     }
 
     /// Changes [`SocketOptions::send_buffer`] for binds and connects made
@@ -1058,10 +1063,11 @@ impl<T: SocketType> Socket<T> {
         self.peers.config_mut().tcp.ipv6 = ipv6;
     }
 
-    /// Changes [`SocketOptions::socks_proxy`] for binds and connects made from
-    /// now on. Those already made keep what they had, as in libzmq.
-    pub fn set_socks_proxy(&mut self, proxy: crate::SocksProxy) {
-        self.peers.config_mut().socks_proxy = Some(proxy.0);
+    /// Changes [`SocketOptions::socks_proxy`] for connects made from now
+    /// on; `None` is no proxy again, libzmq's empty string. Those
+    /// already made keep what they had, as in libzmq.
+    pub fn set_socks_proxy(&mut self, proxy: Option<crate::SocksProxy>) {
+        self.peers.config_mut().socks_proxy = proxy.map(|proxy| proxy.0);
     }
 
     /// Changes [`SocketOptions::handshake_timeout`] for binds and connects made from

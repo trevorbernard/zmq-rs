@@ -174,7 +174,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_IPV6`, `ZMQ_IPV4ONLY` | `ipv6`, `set_ipv6`; `ZMQ_IPV4ONLY` is its inverse | Same; Verified, as for `tcp://` above, and for binds made after it is set (`tests/interop/tests/ipv6.rs`) |
 | `ZMQ_LAST_ENDPOINT` | The `Endpoint` that `bind` returns; nothing after a connect | Same; Gap after a connect |
 | `ZMQ_ROUTER_MANDATORY` | Always on | Exception (API shape) |
-| `ZMQ_TCP_KEEPALIVE`, `_CNT`, `_IDLE`, `_INTVL` | `TcpKeepalive` | Same; Gap: forcing probes off |
+| `ZMQ_TCP_KEEPALIVE`, `_CNT`, `_IDLE`, `_INTVL` | `TcpKeepalive` | Same; Verified on Linux that probes are on with it and left alone without (`tests/interop/tests/option_reset.rs`). N/A: forcing probes off (`0`), as a socket either library makes has them off until asked |
 | `ZMQ_IMMEDIATE` | `SocketOptions::immediate`, `set_immediate` | Same; Verified (`tests/interop/tests/options.rs`), and for `connect_peer`'s refusal (`tests/interop/tests/peerchannel.rs`) |
 | `ZMQ_XPUB_VERBOSE`, `ZMQ_XPUB_VERBOSER` | `Verbosity` | Same; Verified (`tests/interop/tests/options.rs`) |
 | `ZMQ_PLAIN_SERVER`, `_USERNAME`, `_PASSWORD` | `Security::PlainServer`, `Security::PlainClient` | Same; Verified with either as the server, either binding, every transport (`tests/interop/tests/mechanisms.rs`) |
@@ -210,7 +210,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_BUSY_POLL` (d) | `set_busy_poll` | Same |
 | `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE` (d) | `set_verbose_unsubscribe` | Same; Verified for what is sent (`tests/interop/tests/options.rs`) |
 | `ZMQ_TOPICS_COUNT` (d) | `topics_count` | Same |
-| Setting an option back to its default (`-1`, `0`, an empty string) | Not possible for the maximum message size, heartbeat, keepalive, device and SOCKS proxy setters | Gap |
+| Setting an option back to its default (`-1`, `0`, no string) | `None` to `set_max_message_size`, `set_heartbeat`, `set_tcp_keepalive`, `set_bind_to_device`, `set_socks_proxy` | Same; Verified, the device on Linux as far as a bind that is made again (`tests/interop/tests/option_reset.rs`) |
 | `zmq_getsockopt` of a value the application set, `ZMQ_MECHANISM` among them | The application has the value: `Security` names the mechanism | N/A |
 
 ## Context options

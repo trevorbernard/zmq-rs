@@ -7,7 +7,8 @@ use std::thread;
 use std::time::Duration;
 
 use zmq::{
-    Context, Dealer, Hwm, Identity, Linger, Pull, Push, Router, RoutingId, Socket, SocketOptions,
+    Context, Dealer, Frame, Hwm, Identity, Linger, Message, Pull, Push, Router, RoutingId, Socket,
+    SocketOptions,
 };
 use zmq_test_ports::free_endpoint;
 
@@ -186,4 +187,27 @@ fn an_identity_changed_between_connects_is_that_of_the_later_one() {
         let (from, _) = router.recv_timeout(FIVE).unwrap().expect("a message");
         assert_eq!(from, RoutingId::new(name.to_owned()).unwrap());
     }
+}
+
+/// What `pull` receives of a two-frame message over its first limit,
+/// sent to a bind made after `change`.
+fn over_the_multipart_limit(change: impl FnOnce(&mut Socket<Pull>)) -> Option<Message> {
+    let context = Context::new().unwrap();
+    let mut pull = context
+        .socket_with::<Pull>(SocketOptions::new().max_multipart_size(100))
+        .unwrap();
+    change(&mut pull);
+    let bound = pull.bind(free_endpoint()).unwrap();
+    let mut push = context.socket::<Push>().unwrap();
+    push.connect(&bound).unwrap();
+    let two = [Frame::from(vec![1; 80]), Frame::from(vec![2; 80])];
+    push.send(Message::try_from(two.to_vec()).unwrap()).unwrap();
+    pull.recv_timeout(Duration::from_millis(300)).unwrap()
+}
+
+#[test]
+fn a_multipart_limit_taken_away_lets_later_binds_take_any_size() {
+    assert_eq!(over_the_multipart_limit(|_| {}), None);
+    let received = over_the_multipart_limit(|pull| pull.set_max_multipart_size(None));
+    assert_eq!(received.map(|message| message.len().get()), Some(2));
 }
