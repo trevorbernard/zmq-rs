@@ -2,6 +2,10 @@
 //! (`ZMQ_SNDBUF`, `ZMQ_RCVBUF`), read back with `ss`, and how long a
 //! connect may go unanswered (`ZMQ_CONNECT_TIMEOUT`), through both
 //! libraries' monitors.
+//!
+//! Linux only: `ss` reads the buffers, and no other system here leaves
+//! a connect to a full listener unanswered.
+#![cfg(target_os = "linux")]
 
 use std::time::{Duration, Instant};
 
@@ -186,7 +190,6 @@ fn neither_times_a_connect_to_a_socks_proxy() {
     assert_eq!(ours, left_to_the_system());
 }
 
-#[cfg(target_os = "linux")]
 mod buffers {
     use std::process::Command;
     use std::time::{Duration, Instant};

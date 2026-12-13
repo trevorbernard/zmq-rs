@@ -208,7 +208,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_INVERT_MATCHING` | `set_invert_matching` | Same; Verified (`tests/interop/tests/options.rs`) |
 | `ZMQ_HEARTBEAT_IVL`, `ZMQ_HEARTBEAT_TIMEOUT` | `Heartbeat` | Same; Verified for 0 (`tests/interop/tests/heartbeat.rs`), and for which older peers are sent a PING: a ZMTP 3.0 one, whose application is handed it as a message, and no ZMTP 1.0 or 2.0 one (`tests/interop/tests/legacy_peers.rs`) |
 | `ZMQ_HEARTBEAT_TTL` | `Heartbeat::ttl`, a `Ttl` | Same; Verified (`tests/interop/tests/heartbeat.rs`) |
-| `ZMQ_CONNECT_TIMEOUT` | `connect_timeout`, `set_connect_timeout` | Same; Verified, and that a connect to a SOCKS proxy is not timed (`tests/interop/tests/tcp_options.rs`) |
+| `ZMQ_CONNECT_TIMEOUT` | `connect_timeout`, `set_connect_timeout` | Same; Verified on Linux, where a connect can be left unanswered, and that a connect to a SOCKS proxy is not timed (`tests/interop/tests/tcp_options.rs`) |
 | `ZMQ_TCP_MAXRT` | `tcp_max_retransmit`, `set_tcp_max_retransmit`: Linux's `TCP_USER_TIMEOUT`, set once connected | Same |
 | `ZMQ_THREAD_SAFE` | | N/A |
 | `ZMQ_USE_FD` | `bind_tcp_listener`, `bind_unix_listener`, which take the listener itself | Exception (API shape) |
@@ -255,7 +255,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_msg_get (ZMQ_SRCFD)`, and the private property `__fd` it reads | `Message::source_fd`, `Message::property("__fd")` | Same; Verified over TCP, over IPC on Linux, and over `inproc`, which has none (`tests/interop/tests/metadata.rs`) |
 | `zmq_msg_routing_id`, `zmq_msg_group` and their setters (d) | `ClientId`, `PeerId`, `Group` | Same |
 | `zmq_poll` over sockets | `zmq::poll`, `poll_timeout`, over an array or a `Vec` of items | Same, and a `Monitor` with them (`Monitor::readable`); Verified for a REQ, whose request is sent and whose reply is taken in two calls (`tests/interop/tests/req_poll.rs`) |
-| `zmq_poll` over file descriptors | `PollItem::fd_readable`, `fd_writable`, `fd_priority`, with sockets in one `poll` | Same; Verified for a readable one (`crates/zmq/tests/libzmq/zmq_poll_fd.rs`) and for `ZMQ_POLLPRI`, which urgent data alone raises (`tests/interop/tests/poll_fd.rs`); Exception (API shape) for `ZMQ_POLLERR` |
+| `zmq_poll` over file descriptors | `PollItem::fd_readable`, `fd_writable`, `fd_priority`, with sockets in one `poll` | Same; Verified for a readable one (`crates/zmq/tests/libzmq/zmq_poll_fd.rs`) and for `ZMQ_POLLPRI`, which urgent data alone raises, and on macOS nothing does, for either (`tests/interop/tests/poll_fd.rs`); Exception (API shape) for `ZMQ_POLLERR` |
 | `zmq_ppoll` | | Gap |
 | `zmq_poller_*` (d), with `zmq_poller_fd` and `_add_fd` | `zmq::poll`, `poll_timeout` over a `Vec`, file descriptors among its items | Exception (API shape); Gap: `zmq_poller_fd` |
 | `zmq_timers_*` (d) | | Exclusion |
@@ -282,7 +282,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `BIND_FAILED`, `ACCEPT_FAILED` | `BindFailed`, `AcceptFailed` | Same |
 | `CLOSED` | `Closed`, for a listener and for a failed connection attempt | Same; Verified for an attempt (`tests/interop/tests/reconnect.rs`) and for a listener (`tests/interop/tests/monitor_events.rs`) |
 | `CONNECT_DELAYED` | `ConnectDelayed`, before `Connected` or `Closed` for every `tcp` attempt and for no `ipc` one | Same; Verified (`tests/interop/tests/monitor_events.rs`, `reconnect.rs`, `tcp_options.rs`) |
-| `CLOSE_FAILED` | `CloseFailed`, in place of `Closed`, for an `ipc://*` listener whose file or directory could not be removed | Same; Verified for a file that is gone, and for a named path, which reports `Closed` (`tests/interop/tests/monitor_events.rs`) |
+| `CLOSE_FAILED` | `CloseFailed`, in place of `Closed`, for an `ipc://*` listener whose file or directory could not be removed | Same; Verified on Linux for a file that is gone, and for a named path, which reports `Closed` (`tests/interop/tests/monitor_events.rs`). libzmq built without `mkdtemp`, as nixpkgs builds it for macOS, never removes the file of an `ipc://*` bind and never reports this; zmq-rs does there as on Linux |
 | `MONITOR_STOPPED` | `MonitorStopped`, as `recv`'s error | Same |
 | `HANDSHAKE_SUCCEEDED`, `HANDSHAKE_FAILED_NO_DETAIL`, `_PROTOCOL`, `_AUTH` | `HandshakeSucceeded`, `HandshakeFailed` | Same; Verified for which of them, or none, follows each of some ninety mistakes a NULL, PLAIN or CURVE peer can make, among them a CURVE message spoilt after the handshake, which is a failed handshake to libzmq (`tests/interop/tests/protocol_errors.rs`) |
 | The `ZMQ_PROTOCOL_ERROR_*` codes | `ProtocolError::code`, a `ProtocolCode`, whose `number` is libzmq's | Same; Verified for the ZMTP codes in the same test, and for four ZAP ones by libzmq's own (`crates/zmq/tests/libzmq/security_zap.rs`). Unverified, as read from libzmq's source: `KEY_EXCHANGE`, a CURVE client's `INVALID_METADATA`, `ZAP_UNSPECIFIED`, `ZAP_INVALID_METADATA`. N/A: `ZMTP_UNSPECIFIED`, for a state libzmq's source says no peer can cause, and `WS_UNSPECIFIED` |

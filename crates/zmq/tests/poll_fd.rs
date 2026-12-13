@@ -263,6 +263,9 @@ fn a_descriptor_named_by_two_items_is_told_for_each() {
     assert_eq!(ready.unwrap(), Some([true, true, true]));
 }
 
+/// Not on macOS, whose `poll(2)` reports no urgent data: see
+/// `tests/interop/tests/poll_fd.rs`.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn urgent_data_makes_a_descriptor_a_priority() {
     let (ours, theirs) = tcp_pair();
@@ -271,6 +274,7 @@ fn urgent_data_makes_a_descriptor_a_priority() {
     assert_eq!(ready.unwrap(), Some([true]));
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn urgent_data_ends_a_wait_for_it() {
     let (ours, theirs) = tcp_pair();

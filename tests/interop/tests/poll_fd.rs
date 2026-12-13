@@ -13,6 +13,11 @@ use zmq_interop::libzmq;
 
 const BRIEFLY: Duration = Duration::from_millis(200);
 
+/// macOS's `poll(2)` reports no urgent data, to either library:
+/// measured on macOS 15, 2026-12-13, where `recv` with `MSG_OOB` had the
+/// octet and `POLLPRI` and `POLLRDBAND` were never set.
+const URGENT_IS_TOLD: bool = !cfg!(target_os = "macos");
+
 /// A TCP connection to ourselves: what is written to the first is read
 /// from the second.
 fn tcp_pair() -> (TcpStream, TcpStream) {
@@ -49,8 +54,8 @@ fn a_descriptor_is_a_priority_only_for_urgent_data_in_both() {
     libzmq::send_urgent(&sender, b'!');
     // Loopback delivers before the send returns on Linux; elsewhere it
     // may take a moment, which the wait covers.
-    assert_eq!(theirs(&receiver), [false, true], "libzmq, urgent");
-    assert_eq!(ours(&receiver), [false, true], "zmq-rs, urgent");
+    assert_eq!(theirs(&receiver), [false, URGENT_IS_TOLD], "libzmq, urgent");
+    assert_eq!(ours(&receiver), [false, URGENT_IS_TOLD], "zmq-rs, urgent");
 
     let (mut sender_too, ordinary) = tcp_pair();
     sender_too.write_all(b"ordinary").unwrap();
@@ -58,6 +63,6 @@ fn a_descriptor_is_a_priority_only_for_urgent_data_in_both() {
     assert_eq!(ours(&ordinary), [true, false], "zmq-rs, ordinary");
 
     sender.write_all(b"both").unwrap();
-    assert_eq!(theirs(&receiver), [true, true], "libzmq, both");
-    assert_eq!(ours(&receiver), [true, true], "zmq-rs, both");
+    assert_eq!(theirs(&receiver), [true, URGENT_IS_TOLD], "libzmq, both");
+    assert_eq!(ours(&receiver), [true, URGENT_IS_TOLD], "zmq-rs, both");
 }

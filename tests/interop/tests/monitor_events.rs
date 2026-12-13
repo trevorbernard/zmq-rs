@@ -354,6 +354,11 @@ mod ipc {
         std::fs::remove_file(bound.strip_prefix("ipc://").unwrap()).unwrap();
         server.unbind(&bound);
         let events = monitor.until_quiet(QUIET);
+        // Its close failed before it removed the directory it made.
+        let path = std::path::Path::new(bound.strip_prefix("ipc://").unwrap());
+        if path.ends_with("socket") {
+            drop(std::fs::remove_dir(path.parent().unwrap()));
+        }
         let value = events.last().expect("an event").1;
         (events.into_iter().map(|(event, _)| event).collect(), value)
     }
@@ -376,6 +381,7 @@ mod ipc {
 
     /// libzmq made the file and its directory, and says so when it cannot
     /// remove them.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_wildcard_listener_whose_file_is_gone_fails_to_close_for_both() {
         let (theirs, errno) = their_close("ipc://*");
@@ -389,6 +395,22 @@ mod ipc {
         assert_eq!(
             ours[1],
             zmq::EventKind::CloseFailed(std::io::ErrorKind::NotFound)
+        );
+    }
+
+    /// libzmq as nixpkgs builds it for macOS, with CMake, finds no
+    /// `mkdtemp`: its wildcard is a file with no directory of its own,
+    /// which it never removes, and so never fails to. zmq-rs does there
+    /// as libzmq does with `mkdtemp`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn libzmq_without_mkdtemp_never_fails_to_close_a_wildcard_listener() {
+        let (theirs, _) = their_close("ipc://*");
+        let ours = our_close("ipc://*");
+        assert_eq!(theirs, [libzmq::EVENT_LISTENING, libzmq::EVENT_CLOSED]);
+        assert_eq!(
+            numbers(&ours),
+            [libzmq::EVENT_LISTENING, libzmq::EVENT_CLOSE_FAILED]
         );
     }
 
