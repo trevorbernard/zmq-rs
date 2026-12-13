@@ -234,8 +234,10 @@ fn tcp_pair() -> (std::net::TcpStream, std::net::TcpStream) {
     (ours, theirs)
 }
 
+/// macOS tells only the last entry of a descriptor named twice to
+/// `poll(2)`: asked of each item apart, the first was never ready.
 #[test]
-fn only_urgent_data_makes_a_descriptor_a_priority() {
+fn a_descriptor_named_by_two_items_is_told_for_each() {
     let (mut ours, theirs) = tcp_pair();
     ours.write_all(b"ordinary").unwrap();
     let ready = zmq::poll_timeout(
@@ -250,7 +252,20 @@ fn only_urgent_data_makes_a_descriptor_a_priority() {
         Some([true, false]),
         "ordinary data is not urgent"
     );
+    let ready = zmq::poll_timeout(
+        [
+            PollItem::fd_readable(theirs.as_fd()).unwrap(),
+            PollItem::fd_readable(theirs.as_fd()).unwrap(),
+            PollItem::fd_writable(theirs.as_fd()).unwrap(),
+        ],
+        FIVE,
+    );
+    assert_eq!(ready.unwrap(), Some([true, true, true]));
+}
 
+#[test]
+fn urgent_data_makes_a_descriptor_a_priority() {
+    let (ours, theirs) = tcp_pair();
     rustix::net::send(&ours, b"!", rustix::net::SendFlags::OOB).unwrap();
     let ready = zmq::poll_timeout([PollItem::fd_priority(theirs.as_fd()).unwrap()], FIVE);
     assert_eq!(ready.unwrap(), Some([true]));

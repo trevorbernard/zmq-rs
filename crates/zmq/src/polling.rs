@@ -2,9 +2,10 @@
 //! `zmq_poller_wait_all`, and on file descriptors with them.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
@@ -152,6 +153,9 @@ impl<'a> PollItem<'a> {
     /// like this is `poll(2)`'s `POLLPRI`. Ordinary data does not make it
     /// ready; a failure or a hangup does, as for
     /// [`fd_readable`](Self::fd_readable).
+    ///
+    /// macOS reports no urgent data to `poll(2)`, nor so to libzmq: there
+    /// only a failure or a hangup makes this ready.
     ///
     /// # Errors
     ///
@@ -341,9 +345,9 @@ fn wait_in_poll(
 ) -> Result<bool, Terminated> {
     let waker = Waker::from(wake.clone());
     let mut cx = Context::from_waker(&waker);
-    let mut fds: Vec<_> = items
-        .iter()
-        .filter_map(PollItem::descriptor)
+    let (descriptors, entries) = descriptors_of(items);
+    let mut fds: Vec<_> = descriptors
+        .into_iter()
         .map(|(fd, events)| PollFd::from_borrowed_fd(fd, events))
         .chain([PollFd::new(&**wake, PollFlags::IN)])
         .collect();
@@ -368,10 +372,10 @@ fn wait_in_poll(
         if !poll_fds(&mut fds, timeout) {
             continue;
         }
-        let mut polled = fds.iter();
+        let mut entries = entries.iter();
         for (item, ready) in items.iter().zip(ready.iter_mut()) {
             if let Some((_, events)) = item.descriptor() {
-                let fd = polled.next().expect("one for each descriptor");
+                let fd = &fds[*entries.next().expect("one for each descriptor")];
                 // An error or a hangup counts, asked for or not, so that
                 // the caller's next read or write meets it.
                 *ready = fd.revents().intersects(events | FAILED);
@@ -385,6 +389,26 @@ fn wait_in_poll(
             return Ok(false);
         }
     }
+}
+
+/// The descriptors among `items`, each once with everything asked of it,
+/// and for each item that is a descriptor, in order, which one it is.
+///
+/// Once, because macOS tells only the last entry of a descriptor that
+/// `poll(2)` is given twice.
+fn descriptors_of<'a>(items: &[PollItem<'a>]) -> (Vec<(BorrowedFd<'a>, PollFlags)>, Vec<usize>) {
+    let mut descriptors: Vec<(BorrowedFd<'a>, PollFlags)> = Vec::new();
+    let mut known = HashMap::new();
+    let mut entries = Vec::new();
+    for (fd, events) in items.iter().filter_map(PollItem::descriptor) {
+        let entry = *known.entry(fd.as_raw_fd()).or_insert(descriptors.len());
+        match descriptors.get_mut(entry) {
+            Some((_, asked)) => *asked |= events,
+            None => descriptors.push((fd, events)),
+        }
+        entries.push(entry);
+    }
+    (descriptors, entries)
 }
 
 /// What `poll(2)` reports of a descriptor whatever was asked of it.
