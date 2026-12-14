@@ -919,6 +919,8 @@ struct Session {
 struct Progress {
     connected: bool,
     established: bool,
+    /// A security handshake completed: see [`Engine::has_handshaken`].
+    handshaken: bool,
 }
 
 /// The session's ends of a connection, and the slot for its peer.
@@ -1032,6 +1034,7 @@ impl Session {
         };
         let connected = !self.progress.connected && engine.is_connected();
         let established = !self.progress.established && engine.is_established();
+        let handshaken = !self.progress.handshaken && engine.has_handshaken();
         let refused = engine.take_refusal();
         let connecting = matches!(self.origin, Origin::Connect(_));
         if connected && connecting {
@@ -1048,6 +1051,9 @@ impl Session {
         }
         if established {
             self.progress.established = true;
+        }
+        if handshaken {
+            self.progress.handshaken = true;
             monitor.emit(self.ends(), EventKind::HandshakeSucceeded);
         }
         if refused {
@@ -1072,7 +1078,7 @@ impl Session {
                 )
                 && err.is_refusal();
         }
-        stop.handshake_failed && !self.progress.established
+        stop.handshake_failed && !self.progress.handshaken
     }
 
     /// Tells monitors the engine has failed: a connection that was up is
@@ -1089,7 +1095,7 @@ impl Session {
             }
             return;
         }
-        let failure = if progress.established {
+        let failure = if progress.handshaken {
             err.after_handshake()
         } else {
             err.handshake_failure(&self.config.security)

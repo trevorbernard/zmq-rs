@@ -136,6 +136,16 @@ fn octets(octets: Vec<u8>) -> Misdeed {
     })
 }
 
+/// These octets, and the end of the connection only once a handshake
+/// has had time to complete.
+fn lasting(octets: Vec<u8>) -> Misdeed {
+    Box::new(move |addr| {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.write_all(&octets).unwrap();
+        thread::sleep(QUIET);
+    })
+}
+
 /// How a connection's handshake went, as the events that say so: each
 /// one's `ZMQ_EVENT_*` number and its value, which is the protocol error
 /// or the ZAP status. `after` is for a peer that completes its handshake
@@ -542,9 +552,23 @@ fn a_null_peer_s_mistakes_are_told_as_libzmq_tells_them() {
             &[(NO_DETAIL, 0)],
         ),
         case(
-            "a ZMTP 2.0 peer",
+            "a ZMTP 2.0 peer that leaves at once",
             NULL,
             || octets(zmtp2()),
+            &[(NO_DETAIL, 0)],
+        ),
+        // ZMTP 1.0 and 2.0 have no handshake for libzmq to tell of: such a
+        // peer's never succeeds, and has failed when it leaves.
+        case(
+            "a ZMTP 2.0 peer that stays a while",
+            NULL,
+            || lasting(zmtp2()),
+            &[(NO_DETAIL, 0)],
+        ),
+        case(
+            "a ZMTP 1.0 peer that stays a while",
+            NULL,
+            || lasting(vec![0x01, 0x00]),
             &[(NO_DETAIL, 0)],
         ),
         differs(

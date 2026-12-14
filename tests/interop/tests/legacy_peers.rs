@@ -1,6 +1,7 @@
 //! Our sockets against real old libzmqs: 2.2, which speaks ZMTP 1.0, 3.2,
 //! which speaks ZMTP 2.0, and 4.1, which speaks ZMTP 3.0, so we speak each
-//! protocol with the implementation that defined it.
+//! protocol with the implementation that defined it. What a monitor hears
+//! of each is compared with what libzmq 4.3's hears.
 //!
 //! Each runs as a process, `tests/interop/legacy/peer.c`, as two libzmqs
 //! cannot share one. The Nix dev shell sets `ZMQ_LEGACY_PEER_2`,
@@ -20,6 +21,7 @@ use zmq::{
     Rep, Req, Router, RoutingId, Security, SocketOptions, Sub, XPub, XPubEvent, ZapCredentials,
     ZapReply,
 };
+use zmq_interop::libzmq as lib;
 use zmq_test_ports::free_endpoint;
 use zmq_test_zap::ZapHandler;
 
@@ -199,6 +201,8 @@ against_each!(
     our_sub_gets_only_its_topic_from_an_old_pub,
     an_old_peer_is_refused_where_we_require_security,
     heartbeats_reach_only_a_zmtp_3_0_application,
+    a_monitor_hears_of_an_old_peer_it_accepted_as_libzmq_s_does,
+    a_monitor_hears_of_an_old_peer_it_connected_to_as_libzmq_s_does,
 );
 
 /// A ZMTP 1.0 SUB never sends its subscriptions, so it is subscribed to
@@ -417,6 +421,145 @@ fn an_old_peer_is_refused_where_we_require_security(libzmq: Libzmq) {
     };
     push.send(&[b"unauthenticated"]);
     assert_eq!(pull.recv_timeout(Duration::from_millis(500)).unwrap(), None);
+}
+
+const HANDSHAKE_FAILED_NO_DETAIL: u16 = 0x0800;
+const QUIET: Duration = Duration::from_millis(300);
+
+/// What `events` say of a handshake and of a connection's end.
+fn of_the_handshake(events: impl IntoIterator<Item = u16>) -> Vec<u16> {
+    events
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                *event,
+                HANDSHAKE_FAILED_NO_DETAIL
+                    | lib::EVENT_HANDSHAKE_SUCCEEDED
+                    | 0x2000
+                    | 0x4000
+                    | lib::EVENT_DISCONNECTED
+            )
+        })
+        .collect()
+}
+
+fn ours_during(monitor: &mut zmq::Monitor, window: Duration) -> Vec<u16> {
+    let until = Instant::now() + window;
+    let events = std::iter::from_fn(|| {
+        let left = until.checked_duration_since(Instant::now())?;
+        monitor.recv_timeout(left).ok()?
+    })
+    .map(|event| zmq_interop::event_number(&event.kind));
+    of_the_handshake(events.collect::<Vec<_>>())
+}
+
+fn theirs_during(monitor: &lib::Monitor, window: Duration) -> Vec<u16> {
+    of_the_handshake(monitor.during(window).into_iter().map(|(event, _)| event))
+}
+
+/// As [`ours_during`], until the connection's end is told or five
+/// seconds pass.
+fn ours_until_gone(monitor: &mut zmq::Monitor) -> Vec<u16> {
+    let until = Instant::now() + FIVE;
+    let mut gone = false;
+    let events = std::iter::from_fn(|| {
+        let left = until.checked_duration_since(Instant::now())?;
+        let event = (!gone).then(|| monitor.recv_timeout(left).ok()?)??;
+        gone = event.kind == zmq::EventKind::Disconnected;
+        Some(zmq_interop::event_number(&event.kind))
+    });
+    of_the_handshake(events.collect::<Vec<_>>())
+}
+
+/// As [`theirs_during`], until the connection's end is told or five
+/// seconds pass.
+fn theirs_until_gone(monitor: &lib::Monitor) -> Vec<u16> {
+    let until = Instant::now() + FIVE;
+    let mut gone = false;
+    let events = std::iter::from_fn(|| {
+        let left = until.checked_duration_since(Instant::now())?;
+        let (event, _) = (!gone).then(|| monitor.recv_timeout(left))??;
+        gone = event == lib::EVENT_DISCONNECTED;
+        Some(event)
+    });
+    of_the_handshake(events.collect::<Vec<_>>())
+}
+
+/// What a monitor hears of a peer's handshake while its messages flow,
+/// and then once it has gone: libzmq tells of a security handshake, which
+/// ZMTP 1.0 and 2.0 have none of, so an old peer's never succeeds and has
+/// failed when the peer leaves.
+fn told_of(libzmq: Libzmq) -> [Vec<u16>; 2] {
+    match libzmq {
+        Libzmq::V2 | Libzmq::V3 => [
+            vec![],
+            vec![HANDSHAKE_FAILED_NO_DETAIL, lib::EVENT_DISCONNECTED],
+        ],
+        Libzmq::V4 => [
+            vec![lib::EVENT_HANDSHAKE_SUCCEEDED],
+            vec![lib::EVENT_DISCONNECTED],
+        ],
+    }
+}
+
+fn a_monitor_hears_of_an_old_peer_it_accepted_as_libzmq_s_does(libzmq: Libzmq) {
+    let endpoint = free_endpoint();
+    let pull = lib::Socket::new(lib::Kind::Pull);
+    pull.set_receive_timeout(FIVE);
+    let monitor = pull.monitor();
+    pull.bind(&endpoint);
+    let Some(mut push) = Peer::start(libzmq, "PUSH", "connect", &endpoint, &[]) else {
+        return;
+    };
+    push.send(&[b"one"]);
+    assert_eq!(pull.recv().unwrap(), [b"one"]);
+    let flowing = theirs_during(&monitor, QUIET);
+    drop(push);
+    let theirs = [flowing, theirs_until_gone(&monitor)];
+
+    let context = Context::new().unwrap();
+    let mut pull = context.socket::<Pull>().unwrap();
+    let mut monitor = pull.monitor();
+    let endpoint = pull.bind(free_endpoint()).unwrap().to_string();
+    let mut push = Peer::start(libzmq, "PUSH", "connect", &endpoint, &[]).expect("as before");
+    push.send(&[b"one"]);
+    assert_eq!(pull.recv_timeout(FIVE).unwrap(), Some(message(&["one"])));
+    let flowing = ours_during(&mut monitor, QUIET);
+    drop(push);
+    let ours = [flowing, ours_until_gone(&mut monitor)];
+
+    assert_eq!(theirs, told_of(libzmq), "libzmq");
+    assert_eq!(ours, told_of(libzmq), "zmq-rs");
+}
+
+fn a_monitor_hears_of_an_old_peer_it_connected_to_as_libzmq_s_does(libzmq: Libzmq) {
+    let endpoint = free_endpoint();
+    let Some(mut pull) = Peer::start(libzmq, "PULL", "bind", &endpoint, &[]) else {
+        return;
+    };
+    let push = lib::Socket::new(lib::Kind::Push);
+    let monitor = push.monitor();
+    push.connect_str(&endpoint);
+    push.send(&[b"one"]).unwrap();
+    assert_eq!(pull.recv(), Some(message(&["one"])));
+    let flowing = theirs_during(&monitor, QUIET);
+    drop(pull);
+    let theirs = [flowing, theirs_until_gone(&monitor)];
+
+    let endpoint = free_endpoint();
+    let mut pull = Peer::start(libzmq, "PULL", "bind", &endpoint, &[]).expect("as before");
+    let context = Context::new().unwrap();
+    let mut push = context.socket::<Push>().unwrap();
+    let mut monitor = push.monitor();
+    push.connect(&endpoint).unwrap();
+    push.send("one").unwrap();
+    assert_eq!(pull.recv(), Some(message(&["one"])));
+    let flowing = ours_during(&mut monitor, QUIET);
+    drop(pull);
+    let ours = [flowing, ours_until_gone(&mut monitor)];
+
+    assert_eq!(theirs, told_of(libzmq), "libzmq");
+    assert_eq!(ours, told_of(libzmq), "zmq-rs");
 }
 
 /// No protocol before ZMTP 3.1 has PING. libzmq sends none to a ZMTP 1.0

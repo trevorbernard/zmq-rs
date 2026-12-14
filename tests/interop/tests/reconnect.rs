@@ -401,4 +401,56 @@ mod stop {
             assert_eq!(ours == 1, stop, "we connected {ours} times");
         }
     }
+
+    /// How many connections reach a listener within 400 ms of `connect`
+    /// being given its endpoint, each greeted as a ZMTP 2.0 PULL would,
+    /// held a moment and closed.
+    fn accepted_by_a_zmtp_2_peer(connect: impl FnOnce(&str)) -> usize {
+        use std::io::Write;
+
+        const GREETING: [u8; 14] = [0xff, 0, 0, 0, 0, 0, 0, 0, 1, 0x7f, 1, 7, 0, 0];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        connect(&endpoint);
+        let until = Instant::now() + MS(400);
+        let mut accepted = 0;
+        while Instant::now() < until {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    accepted += 1;
+                    stream.write_all(&GREETING).unwrap();
+                    thread::sleep(MS(30));
+                }
+                Err(_) => thread::sleep(MS(1)),
+            }
+        }
+        accepted
+    }
+
+    /// A ZMTP 1.0 or 2.0 peer has no handshake to complete, so to libzmq
+    /// its connection's end is always a failed one.
+    #[test]
+    fn an_old_peer_that_leaves_is_retried_unless_asked_not_to() {
+        if !libzmq::has_drafts() {
+            return;
+        }
+        for stop in [false, true] {
+            let push = Socket::new(Kind::Push);
+            push.set_reconnect(10, 10);
+            push.set_reconnect_stop(if stop { HANDSHAKE_FAILED } else { 0 });
+            let theirs = accepted_by_a_zmtp_2_peer(|endpoint| push.connect_str(endpoint));
+            assert_eq!(theirs == 1, stop, "libzmq connected {theirs} times");
+
+            let context = Context::new().unwrap();
+            let mut push = context
+                .socket_with::<Push>(
+                    SocketOptions::new().reconnect(Reconnect::Fixed { interval: MS(10) }),
+                )
+                .unwrap();
+            push.set_reconnect_stop(ReconnectStop::default().handshake_failed(stop));
+            let ours = accepted_by_a_zmtp_2_peer(|endpoint| push.connect(endpoint).unwrap());
+            assert_eq!(ours == 1, stop, "we connected {ours} times");
+        }
+    }
 }

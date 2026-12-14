@@ -72,7 +72,9 @@ pub enum EventKind {
     /// A connection attempt failed or a connection broke, and the next
     /// attempt follows after `interval`.
     ConnectRetried { interval: Duration },
-    /// The handshake completed: messages flow.
+    /// The security handshake completed: messages flow. Never told of a
+    /// ZMTP 1.0 or 2.0 peer, which has none, though its messages flow
+    /// too: as libzmq, whose `ZMQ_EVENT_HANDSHAKE_SUCCEEDED` this is.
     HandshakeSucceeded,
     /// The handshake failed. `Disconnected` follows.
     HandshakeFailed(HandshakeFailure),
@@ -244,7 +246,9 @@ pub enum HandshakeFailure {
     Authentication { status: u16 },
     /// The peer broke the protocol, or the mechanism's rules.
     Protocol(ProtocolError),
-    /// The connection broke, or the handshake took too long.
+    /// The connection broke, or the handshake took too long. Also told
+    /// when a ZMTP 1.0 or 2.0 peer's connection ends, however long it
+    /// lasted: it never had a handshake to complete.
     NoDetail,
 }
 

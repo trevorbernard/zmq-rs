@@ -199,6 +199,35 @@ fn a_silent_server_fails_the_handshake_without_detail() {
     expect(&mut client, |kind| *kind == EventKind::Disconnected);
 }
 
+/// ZMTP 1.0 and 2.0 have no security handshake, and libzmq tells its
+/// monitors of nothing else: an old peer's never succeeds, and has failed
+/// when the peer leaves, though its messages arrived.
+#[test]
+fn an_old_peer_s_handshake_never_succeeds_and_has_failed_when_it_leaves() {
+    use std::io::Write;
+
+    let context = Context::new().unwrap();
+    let mut pull = context.socket::<Pull>().unwrap();
+    let mut monitor = pull.monitor();
+    let bound = pull.bind("tcp://127.0.0.1:*").unwrap().to_string();
+    let mut peer = std::net::TcpStream::connect(bound.strip_prefix("tcp://").unwrap()).unwrap();
+    // A ZMTP 2.0 PUSH: its greeting, an empty identity, and a message.
+    peer.write_all(&[0xff, 0, 0, 0, 0, 0, 0, 0, 1, 0x7f, 1, 8, 0, 0])
+        .unwrap();
+    peer.write_all(b"\x00\x03one").unwrap();
+    assert_eq!(pull.recv_timeout(FIVE).unwrap(), Some("one".into()));
+    drop(peer);
+    assert_eq!(
+        events_until(&mut monitor, |kind| *kind == EventKind::Disconnected),
+        [
+            EventKind::Listening,
+            EventKind::Accepted,
+            EventKind::HandshakeFailed(HandshakeFailure::NoDetail),
+            EventKind::Disconnected,
+        ]
+    );
+}
+
 #[test]
 fn backoff_starts_over_once_a_connection_is_made() {
     let listener = TcpListener::bind(free_port()).unwrap();

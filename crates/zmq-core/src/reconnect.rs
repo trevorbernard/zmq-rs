@@ -56,6 +56,9 @@ impl ReconnectStop {
     /// its handshake completes, as with a peer that does not speak ZMTP
     /// (`ZMQ_RECONNECT_STOP_HANDSHAKE_FAILED`). A handshake the peer fails
     /// by breaking the protocol never retries, with or without this.
+    ///
+    /// A ZMTP 1.0 or 2.0 peer has no handshake to complete: with this,
+    /// its connection is not made again once it breaks.
     #[must_use]
     pub fn handshake_failed(mut self, stop: bool) -> Self {
         self.handshake_failed = stop;

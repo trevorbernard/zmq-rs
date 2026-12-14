@@ -75,6 +75,8 @@ pub(crate) struct Engine {
     /// A peer was refused for want of a ZAP handler and the monitors are
     /// yet to hear of it.
     unreported_refusal: bool,
+    /// The peer speaks ZMTP 1.0 or 2.0, which have no security handshake.
+    legacy_peer: bool,
 }
 
 /// When the engine must act or give up, all `None` while not applicable.
@@ -458,6 +460,7 @@ impl Engine {
             },
             curve: None,
             unreported_refusal: false,
+            legacy_peer: false,
         }
     }
 
@@ -544,6 +547,13 @@ impl Engine {
     /// Whether the handshake has completed and messages are flowing.
     pub(crate) fn is_established(&self) -> bool {
         matches!(self.state, State::Active { .. })
+    }
+
+    /// Whether a security handshake has completed, which is what libzmq
+    /// tells its monitors of: never with a ZMTP 1.0 or 2.0 peer, which has
+    /// none, however long its messages flow.
+    pub(crate) fn has_handshaken(&self) -> bool {
+        self.is_established() && !self.legacy_peer
     }
 
     /// Whether everything the socket queued has been written to the stream:
@@ -806,6 +816,7 @@ impl Engine {
             self.state = State::Greeting(greeting);
             return Ok(true);
         };
+        self.legacy_peer = matches!(peer.version(), Version::V1 | Version::V2);
         let mechanism = self.start_mechanism(&peer)?;
         let mut decoder = Decoder::new(
             peer.version(),
