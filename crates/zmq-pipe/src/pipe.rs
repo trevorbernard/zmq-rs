@@ -442,6 +442,7 @@ impl<T> Writer<T> {
     /// once the reader has taken half the mark, not one item. It also
     /// keeps the writer from pulling the reader's cache line across
     /// cores on every send.
+    #[inline]
     fn is_full(&mut self) -> bool {
         let Some(hwm) = self.hwm else {
             return false;
@@ -449,6 +450,14 @@ impl<T> Writer<T> {
         if self.written - self.peer_read < hwm {
             return false;
         }
+        self.is_full_as_heard_now(hwm)
+    }
+
+    /// The rest of [`is_full`](Self::is_full), once the progress last
+    /// heard makes the pipe full. Out of line, so that a send with room
+    /// pays for no call.
+    #[inline(never)]
+    fn is_full_as_heard_now(&mut self, hwm: u64) -> bool {
         self.peer_read = self.heard(hwm);
         if self.written - self.peer_read < hwm {
             return false;
