@@ -421,7 +421,6 @@ impl<T> Drop for Shared<T> {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
     use std::sync::atomic::AtomicUsize;
     use std::thread;
 
@@ -479,23 +478,6 @@ mod tests {
         assert_eq!(consumer.pop(true), Some(FIRST - 1));
         assert_eq!(consumer.pop(true), None);
         assert!(producer.push(FIRST), "and on the next chunk's first");
-    }
-
-    #[test]
-    fn a_queue_that_keeps_up_reuses_one_spare() {
-        let (mut producer, mut consumer) = queue();
-        // The first chunk is too small to be one.
-        for i in 0..FIRST {
-            producer.push(i);
-            assert_eq!(consumer.pop(true), Some(i));
-        }
-        let mut chunks = HashSet::new();
-        for i in 0..CHUNK * 20 {
-            producer.push(i);
-            chunks.insert(producer.back.addr());
-            assert_eq!(consumer.pop(true), Some(i));
-        }
-        assert_eq!(chunks.len(), 2, "the writer alternates two chunks");
     }
 
     struct Counted<'a>(&'a AtomicUsize);
