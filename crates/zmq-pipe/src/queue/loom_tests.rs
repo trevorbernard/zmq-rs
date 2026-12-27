@@ -11,21 +11,26 @@ use loom::thread;
 
 use super::*;
 
-/// Two chunks' worth and one more: the writer links a new chunk, the
-/// reader hands the first back, and the writer takes it as its spare.
+/// The first chunk's one and two chunks' worth: the reader hands a chunk
+/// back, and the writer's last push takes it as its spare.
 const ITEMS: usize = CHUNK * 2 + 1;
+
+/// One more, which goes into the recycled chunk: only then does the order
+/// in which the ends hand it over matter. The model of a waiting reader
+/// takes too long with as many.
+const ITEMS_INTO_A_SPARE: usize = ITEMS + 1;
 
 #[test]
 fn items_arrive_in_order_across_chunks() {
     loom::model(|| {
         let (mut producer, mut consumer) = queue();
         let writer = thread::spawn(move || {
-            for i in 0..ITEMS {
+            for i in 0..ITEMS_INTO_A_SPARE {
                 producer.push(i);
             }
         });
         let mut expected = 0;
-        while expected < ITEMS {
+        while expected < ITEMS_INTO_A_SPARE {
             match consumer.pop(false) {
                 Some(item) => {
                     assert_eq!(item, expected);
