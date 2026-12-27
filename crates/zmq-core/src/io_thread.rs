@@ -914,13 +914,35 @@ struct Session {
     task_waker: Waker,
 }
 
-/// How far a session's current engine has got.
-#[derive(Debug, Default, Clone, Copy)]
-struct Progress {
-    connected: bool,
-    established: bool,
-    /// A security handshake completed: see [`Engine::has_handshaken`].
-    handshaken: bool,
+/// How far a session's current engine has got, in order.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Progress {
+    #[default]
+    Connecting,
+    Connected,
+    /// Messages flow, with a ZMTP 1.0 or 2.0 peer: it has no security
+    /// handshake to complete.
+    EstablishedLegacy,
+    /// Messages flow, a security handshake completed.
+    Handshaken,
+}
+
+impl Progress {
+    fn of(engine: &Engine) -> Self {
+        if engine.has_handshaken() {
+            Self::Handshaken
+        } else if engine.is_established() {
+            Self::EstablishedLegacy
+        } else if engine.is_connected() {
+            Self::Connected
+        } else {
+            Self::Connecting
+        }
+    }
+
+    fn is_established(self) -> bool {
+        self >= Self::EstablishedLegacy
+    }
 }
 
 /// The session's ends of a connection, and the slot for its peer.
@@ -1032,28 +1054,25 @@ impl Session {
         let Some(engine) = &mut self.engine else {
             return;
         };
-        let connected = !self.progress.connected && engine.is_connected();
-        let established = !self.progress.established && engine.is_established();
-        let handshaken = !self.progress.handshaken && engine.has_handshaken();
+        let before = self.progress;
+        // A failed engine may no longer say how far it had got.
+        let now = before.max(Progress::of(engine));
+        let connected = before < Progress::Connected && now >= Progress::Connected;
         let refused = engine.take_refusal();
         let connecting = matches!(self.origin, Origin::Connect(_));
         if connected && connecting {
             self.other_end = engine.stream().ends().0;
         }
+        self.progress = now;
         let monitor = &self.config.monitor;
         if connected {
-            self.progress.connected = true;
             self.retry.reset();
             // Accepted connections were reported by their listener.
             if connecting {
                 monitor.emit(self.ends(), EventKind::Connected);
             }
         }
-        if established {
-            self.progress.established = true;
-        }
-        if handshaken {
-            self.progress.handshaken = true;
+        if before < Progress::Handshaken && now == Progress::Handshaken {
             monitor.emit(self.ends(), EventKind::HandshakeSucceeded);
         }
         if refused {
@@ -1070,7 +1089,7 @@ impl Session {
     /// and broke or timed out before completing it.
     fn stops_reconnecting(&self, err: &EngineError) -> bool {
         let stop = self.config.reconnect_stop;
-        if !self.progress.connected {
+        if self.progress == Progress::Connecting {
             return stop.connection_refused
                 && matches!(
                     self.origin,
@@ -1078,7 +1097,7 @@ impl Session {
                 )
                 && err.is_refusal();
         }
-        stop.handshake_failed && !self.progress.handshaken
+        stop.handshake_failed && self.progress != Progress::Handshaken
     }
 
     /// Tells monitors the engine has failed: a connection that was up is
@@ -1087,7 +1106,7 @@ impl Session {
     fn report_failure(&mut self, err: &EngineError) {
         let progress = std::mem::take(&mut self.progress);
         let monitor = &self.config.monitor;
-        if !progress.connected {
+        if progress == Progress::Connecting {
             // The attempt's socket closes, which libzmq reports before any
             // retry.
             if matches!(self.origin, Origin::Connect(_)) {
@@ -1095,7 +1114,7 @@ impl Session {
             }
             return;
         }
-        let failure = if progress.handshaken {
+        let failure = if progress == Progress::Handshaken {
             err.after_handshake()
         } else {
             err.handshake_failure(&self.config.security)
@@ -1107,13 +1126,13 @@ impl Session {
         // A ROUTER told of disconnections hears of this one after
         // everything the peer sent, as libzmq's engine pushes an empty
         // message on an error past the handshake.
-        if progress.established && self.config.router_notify.disconnect {
+        if progress.is_established() && self.config.router_notify.disconnect {
             let _ = self.inbound.force_send(Message::new(zmtp::Frame::new()));
         }
         // Then, as libzmq's session does once a handshake had completed, a
         // peer we accepted leaves its disconnect message, and one we
         // connected to its hiccup message.
-        if progress.established {
+        if progress.is_established() {
             let farewell = match self.origin {
                 Origin::Accepted(_) => &self.config.disconnect_message,
                 Origin::Connect(_) => &self.config.hiccup_message,
