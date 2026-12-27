@@ -576,9 +576,11 @@ mod tests {
         let (mut producer, mut consumer) = queue();
         producer.push("item");
         producer.push("item");
+        producer.push("item");
         consumer.pop(false);
-        assert_eq!(format!("{producer:?}"), "Producer { written: 2, .. }");
-        assert_eq!(format!("{consumer:?}"), "Consumer { read: 1, .. }");
+        consumer.pop(false);
+        assert_eq!(format!("{producer:?}"), "Producer { written: 3, .. }");
+        assert_eq!(format!("{consumer:?}"), "Consumer { read: 2, .. }");
     }
 }
 
