@@ -79,6 +79,7 @@ Divergences that stand.
 | Aborts if an I/O thread cannot be kept to the CPUs of `ZMQ_THREAD_AFFINITY_CPU_ADD`, as for one the machine does not have | The thread keeps the CPUs it had |
 | Aborts on a PLAIN server with `ZMQ_ZAP_ENFORCE_DOMAIN` and no ZAP domain, at its first client | Asks the ZAP handler, as without enforcing (`tests/interop/tests/zap_handler.rs`) |
 | Aborts on a socket bound at `inproc://zeromq.zap.01` that is not a REP, a ROUTER or a SERVER | The client gets no answer and waits out the handshake timeout: it is not let in for want of a handler |
+| Aborts when a socket is closed while it waits to try again a SOCKS proxy that did not connect it | Closes |
 | A PING shorter than its TTL is read out of bounds | Refused |
 | `zmq_curve_public` takes a secret key of any length: from fewer than 40 characters it derives a key with what its buffer held, and it writes more past the buffer | `KeyError::Length` (`tests/interop/tests/utilities.rs`) |
 | A heartbeat TTL of 65.6 s or more overflows | Held without overflow |
@@ -202,7 +203,7 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `ZMQ_TOS` | `type_of_service` | Same |
 | `ZMQ_CONNECT_ROUTING_ID` (`ZMQ_CONNECT_RID`) | `connect_with_routing_id` | Same; Verified (`tests/interop/tests/options.rs`) |
 | `ZMQ_HANDSHAKE_IVL` | `handshake_timeout` | Same |
-| `ZMQ_SOCKS_PROXY`, `ZMQ_SOCKS_USERNAME` (d), `ZMQ_SOCKS_PASSWORD` (d) | `SocksProxy` | Same; Verified without a user name: a proxy is sent the same octets for an address, a name and an IPv6 address (`tests/interop/tests/options.rs`) |
+| `ZMQ_SOCKS_PROXY`, `ZMQ_SOCKS_USERNAME` (d), `ZMQ_SOCKS_PASSWORD` (d) | `SocksProxy` | Same; Verified without a user name: a proxy is sent the same octets for an address, a name and an IPv6 address (`tests/interop/tests/options.rs`), and one that does not connect us is tried again, backing off, with nothing said to be connected (`tests/interop/tests/socks.rs`) |
 | `ZMQ_XPUB_NODROP` | `send_all` on PUB, XPUB and RADIO | Exception (API shape); Verified on RADIO that a send a dish has no room for is refused (`tests/interop/tests/more_sockets.rs`) |
 | `ZMQ_XPUB_MANUAL`, `ZMQ_XPUB_MANUAL_LAST_VALUE` (d) | `ManualXPub` | Exception (API shape) |
 | `ZMQ_XPUB_WELCOME_MSG` | `set_welcome` on XPUB and PUB | Same; Verified on PUB (`tests/interop/tests/more_sockets.rs`) |

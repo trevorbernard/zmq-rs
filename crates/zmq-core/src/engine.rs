@@ -185,6 +185,16 @@ enum Step {
     Established(Established, Option<CurveCodec>),
 }
 
+/// Where a read from a SOCKS5 proxy leads.
+enum ProxyStep {
+    /// Nothing to read yet.
+    Blocked,
+    /// It has more to say.
+    Continue,
+    /// It has connected us to the peer.
+    Connected,
+}
+
 /// Why an engine stopped. The connection is closed.
 #[derive(Debug)]
 pub(crate) enum EngineError {
@@ -728,7 +738,21 @@ impl Engine {
         cx: &mut Context<'_>,
     ) -> Result<bool, EngineError> {
         match mem::replace(&mut self.state, State::Failed) {
-            State::Proxy { socks, greeting } => self.receive_proxy(socks, greeting),
+            State::Proxy {
+                mut socks,
+                mut greeting,
+            } => {
+                let result = self.receive_proxy(&mut socks);
+                // Kept on an error too: the peer was never reached, which
+                // `is_connected` goes on saying.
+                self.state = if matches!(result, Ok(ProxyStep::Connected)) {
+                    greeting.write_output(&mut self.out.buf);
+                    State::Greeting(greeting)
+                } else {
+                    State::Proxy { socks, greeting }
+                };
+                result.map(|step| !matches!(step, ProxyStep::Blocked))
+            }
             State::Greeting(greeting) => self.receive_greeting(greeting),
             State::Handshake { mechanism, decoder } => {
                 self.receive_handshake(mechanism, decoder, pipes, cx)
@@ -760,39 +784,25 @@ impl Engine {
     }
 
     /// Reads the proxy's next reply, and no further: once it has connected
-    /// us, what follows is the peer's. Our greeting goes out then.
-    fn receive_proxy(
-        &mut self,
-        mut socks: SocksClient,
-        mut greeting: Greeting,
-    ) -> Result<bool, EngineError> {
+    /// us, what follows is the peer's.
+    fn receive_proxy(&mut self, socks: &mut SocksClient) -> Result<ProxyStep, EngineError> {
         let mut buf = [0u8; 64];
         let wanted = socks.wanted().min(buf.len());
         let n = match self.stream.read(&mut buf[..wanted]) {
             Ok(0) => return Err(EngineError::PeerClosed),
             Ok(n) => n,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                let progressed = err.kind() == io::ErrorKind::Interrupted;
-                self.state = State::Proxy { socks, greeting };
-                return Ok(progressed);
-            }
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(ProxyStep::Blocked),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => return Ok(ProxyStep::Continue),
             Err(err) => return Err(EngineError::Io(err)),
         };
         let connected = socks
             .feed(&buf[..n], &mut self.out.buf)
             .map_err(EngineError::Proxy)?;
-        self.state = if connected {
-            greeting.write_output(&mut self.out.buf);
-            State::Greeting(greeting)
+        Ok(if connected {
+            ProxyStep::Connected
         } else {
-            State::Proxy { socks, greeting }
-        };
-        Ok(true)
+            ProxyStep::Continue
+        })
     }
 
     fn receive_greeting(&mut self, mut greeting: Greeting) -> Result<bool, EngineError> {
