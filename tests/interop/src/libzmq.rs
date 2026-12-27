@@ -1404,6 +1404,113 @@ pub fn zap_handler(
     })
 }
 
+/// `zmq_poller_event_t` on Unix.
+#[repr(C)]
+struct RawPollerEvent {
+    socket: *mut c_void,
+    fd: c_int,
+    user_data: *mut c_void,
+    events: i16,
+}
+
+/// A `zmq_poller_t` over sockets that outlive it. Needs a libzmq with
+/// drafts.
+#[derive(Debug)]
+pub struct Poller<'a> {
+    raw: NonNull<c_void>,
+    sockets: std::marker::PhantomData<&'a Socket>,
+}
+
+impl<'a> Poller<'a> {
+    /// `zmq_poller_new`.
+    pub fn new() -> Self {
+        // SAFETY: zmq_poller_new has this signature in zmq.h's draft API.
+        let new: unsafe extern "C" fn() -> *mut c_void =
+            unsafe { std::mem::transmute(draft_function("zmq_poller_new")) };
+        // SAFETY: the call takes nothing.
+        let raw = NonNull::new(unsafe { new() }).expect("zmq_poller_new");
+        Self {
+            raw,
+            sockets: std::marker::PhantomData,
+        }
+    }
+
+    /// `zmq_poller_add` of `socket`, for `events`.
+    pub fn add(&mut self, socket: &'a Socket, events: i16) {
+        // SAFETY: zmq_poller_add has this signature in zmq.h's draft API.
+        let add: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, i16) -> c_int =
+            unsafe { std::mem::transmute(draft_function("zmq_poller_add")) };
+        // SAFETY: the poller is live, and the socket is open for as long
+        // as the poller is, by its lifetime.
+        check(unsafe {
+            add(
+                self.raw.as_ptr(),
+                socket.raw.as_ptr(),
+                std::ptr::null_mut(),
+                events,
+            )
+        })
+        .expect("zmq_poller_add");
+    }
+
+    /// `zmq_poller_fd`: the descriptor that turns readable when a socket
+    /// in the poller may have events, or why libzmq has none to give.
+    pub fn fd(&self) -> io::Result<BorrowedFd<'_>> {
+        // SAFETY: zmq_poller_fd has this signature in zmq.h's draft API,
+        // `zmq_fd_t` being an `int` on Unix.
+        let poller_fd: unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int =
+            unsafe { std::mem::transmute(draft_function("zmq_poller_fd")) };
+        let mut fd: c_int = -1;
+        // SAFETY: the poller is live and `fd` is valid for the call.
+        check(unsafe { poller_fd(self.raw.as_ptr(), &raw mut fd) })?;
+        // SAFETY: libzmq keeps the descriptor open until the poller is
+        // destroyed, which the borrow of `self` outlasts.
+        Ok(unsafe { BorrowedFd::borrow_raw(fd) })
+    }
+
+    /// `zmq_poller_wait` for at most `timeout`: the events of a socket
+    /// that has some, or `None` if none had any in time.
+    pub fn wait(&self, timeout: Duration) -> Option<i16> {
+        // SAFETY: zmq_poller_wait has this signature in zmq.h's draft API.
+        let wait: unsafe extern "C" fn(
+            *mut c_void,
+            *mut RawPollerEvent,
+            std::ffi::c_long,
+        ) -> c_int = unsafe { std::mem::transmute(draft_function("zmq_poller_wait")) };
+        let mut event = RawPollerEvent {
+            socket: std::ptr::null_mut(),
+            fd: -1,
+            user_data: std::ptr::null_mut(),
+            events: 0,
+        };
+        let millis = timeout.as_millis().try_into().expect("a short wait");
+        // SAFETY: the poller is live and `event` is valid for the call.
+        match check(unsafe { wait(self.raw.as_ptr(), &raw mut event, millis) }) {
+            Ok(_) => Some(event.events),
+            Err(err) if errno(&err) == Some(EAGAIN) => None,
+            Err(err) => panic!("zmq_poller_wait: {err}"),
+        }
+    }
+}
+
+impl Default for Poller<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Poller<'_> {
+    fn drop(&mut self) {
+        // SAFETY: zmq_poller_destroy has this signature in zmq.h's draft
+        // API.
+        let destroy: unsafe extern "C" fn(*mut *mut c_void) -> c_int =
+            unsafe { std::mem::transmute(draft_function("zmq_poller_destroy")) };
+        let mut raw = self.raw.as_ptr();
+        // SAFETY: the poller is live and is not used again.
+        unsafe { destroy(&raw mut raw) };
+    }
+}
+
 /// `zmq_pollitem_t` on Unix.
 #[repr(C)]
 struct RawPollItem {

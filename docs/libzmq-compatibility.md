@@ -257,8 +257,8 @@ Draft options are marked (d). Options that only an Exclusion uses are in
 | `zmq_msg_routing_id`, `zmq_msg_group` and their setters (d) | `ClientId`, `PeerId`, `Group` | Same |
 | `zmq_poll` over sockets | `zmq::poll`, `poll_timeout`, over an array or a `Vec` of items | Same, and a `Monitor` with them (`Monitor::readable`); Verified for a REQ, whose request is sent and whose reply is taken in two calls (`tests/interop/tests/req_poll.rs`) |
 | `zmq_poll` over file descriptors | `PollItem::fd_readable`, `fd_writable`, `fd_priority`, with sockets in one `poll` | Same; Verified for a readable one (`crates/zmq/tests/libzmq/zmq_poll_fd.rs`) and for `ZMQ_POLLPRI`, which urgent data alone raises, and on macOS nothing does, for either (`tests/interop/tests/poll_fd.rs`); Exception (API shape) for `ZMQ_POLLERR` |
-| `zmq_ppoll` | | Gap |
-| `zmq_poller_*` (d), with `zmq_poller_fd` and `_add_fd` | `zmq::poll`, `poll_timeout` over a `Vec`, file descriptors among its items | Exception (API shape); Gap: `zmq_poller_fd` |
+| `zmq_ppoll` | | Gap: a `poll` that takes a signal mask is not among the safe calls `rustix` has |
+| `zmq_poller_*` (d), with `zmq_poller_fd` and `_add_fd` | `zmq::poll`, `poll_timeout` over a `Vec`, file descriptors among its items; `Socket::fd` for `zmq_poller_fd` | Exception (API shape). `zmq_poller_fd`, which libzmq has only for a poller that holds a thread-safe socket (`EINVAL` otherwise), those having no `ZMQ_FD`, is each socket's own `Socket::fd`; Verified for a CLIENT, whose descriptor tells what libzmq's poller's does, `Socket::events` standing for `zmq_poller_wait` (`tests/interop/tests/poller_fd.rs`) |
 | `zmq_timers_*` (d) | | Exclusion |
 | `zmq_proxy`, `zmq_device` | `Proxy::new`, and `Proxy::single` for one socket as both ends | Same; Verified for a REP as both ends (`tests/interop/tests/proxy.rs`, and libzmq's `proxy_single_socket`, ported); Exception (API shape) for a REQ or a REP as one end of two |
 | `zmq_proxy_steerable` | `ProxyControl` | Exception (API shape) |
