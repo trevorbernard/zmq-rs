@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 876b4ce20d0f3d1a9a5ad00d36394f7f43e74d46be30d743a088a6ca2b675586 # shrinks to handover = false, ops = [Connect(None), Connect(Some(LikeGenerated(0))), Connect(None), Connect(Some(Anonymous)), Sync]

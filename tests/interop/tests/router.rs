@@ -392,6 +392,44 @@ fn we_announce_an_identity_starting_with_a_zero_octet() {
     assert_eq!(router.recv().unwrap(), [&b"\0ours"[..], b"hello"]);
 }
 
+/// libzmq aborts here (`Assertion failed: ok`, `socket_base.cpp:2113`,
+/// measured 2026-12-15 in a child process): its ROUTER gives the third
+/// peer the id the second announced. Ours gives it the next one free.
+#[test]
+fn our_router_passes_over_a_generated_id_that_a_peer_announced() {
+    let context = Context::new().unwrap();
+    let mut router = context.socket::<Router>().unwrap();
+    let addr = router.bind(free_endpoint()).unwrap();
+    let five = Duration::from_secs(5);
+
+    let anonymous = Socket::new(Kind::Dealer);
+    anonymous.connect(addr.clone());
+    anonymous.send(&[b"first"]).unwrap();
+    let (generated, _) = router.recv_timeout(five).unwrap().expect("the first");
+    let counter = u32::from_be_bytes(generated.as_bytes()[1..].try_into().unwrap());
+    let next = [&[0][..], &counter.wrapping_add(1).to_be_bytes()].concat();
+
+    let announcing = Socket::new(Kind::Dealer);
+    announcing.set_routing_id(&next);
+    announcing.connect(addr.clone());
+    announcing.send(&[b"second"]).unwrap();
+    let (announced, _) = router.recv_timeout(five).unwrap().expect("the second");
+    assert_eq!(announced.as_bytes(), next);
+
+    let newcomer = Socket::new(Kind::Dealer);
+    newcomer.connect(addr);
+    newcomer.send(&[b"third"]).unwrap();
+    let (after, message) = router.recv_timeout(five).unwrap().expect("the third");
+    assert_eq!(message, Message::from("third"));
+    let after_next = [&[0][..], &counter.wrapping_add(2).to_be_bytes()].concat();
+    assert_eq!(after.as_bytes(), after_next);
+
+    router.send(&after, "to the third").unwrap();
+    router.send(&announced, "to the second").unwrap();
+    assert_eq!(newcomer.recv().unwrap(), [b"to the third"]);
+    assert_eq!(announcing.recv().unwrap(), [b"to the second"]);
+}
+
 /// Whether a ROUTER's peer has room, compared with libzmq's draft
 /// `zmq_socket_get_peer_state`.
 #[cfg(feature = "draft")]

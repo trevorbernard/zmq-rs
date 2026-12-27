@@ -76,9 +76,10 @@ struct ModelPeer {
 
 /// libzmq's `router_t`, simply: at each sync, established peers not yet
 /// identified are, in the order they arrived. An anonymous peer gets the
-/// next generated id. An id in use by a listed peer goes to the newcomer
-/// with handover, disconnecting the holder; otherwise the newcomer is
-/// ignored for good.
+/// next generated id that no listed peer has, which libzmq would give out
+/// a second time and abort. An id in use by a listed peer goes to the
+/// newcomer with handover, disconnecting the holder; otherwise the
+/// newcomer is ignored for good.
 struct Model {
     handover: bool,
     first_generated: u32,
@@ -117,9 +118,13 @@ impl Model {
                 continue;
             };
             let id = if announced.is_empty() {
-                let id = Self::generated_id(self.generated);
-                self.generated = self.generated.wrapping_add(1);
-                id
+                loop {
+                    let id = Self::generated_id(self.generated);
+                    self.generated = self.generated.wrapping_add(1);
+                    if self.holder(&id).is_none() {
+                        break id;
+                    }
+                }
             } else {
                 announced
             };

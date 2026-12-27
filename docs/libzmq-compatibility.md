@@ -73,6 +73,7 @@ Divergences that stand.
 | With `ZMQ_RECONNECT_STOP_AFTER_DISCONNECT`, once any endpoint is disconnected, no `ipc` endpoint that refuses is retried again, the ones still connected to included. Without it, a disconnected endpoint is retried until its socket is next called | No such flag: the disconnected endpoint alone stops being retried, at once (`tests/interop/tests/reconnect.rs`) |
 | A bound socket that is never called keeps every peer that connected and left, about 13 KB each over `inproc`, and `zmq_socket` fails once their descriptors run out (libzmq#4286, #1256, #4189) | Forgets a peer that left before the socket took it in, unless it sent something the socket has yet to read |
 | Aborts on a `ZMQ_CONNECT_ROUTING_ID` already in use | `Error::RoutingIdInUse` |
+| Aborts when the id its ROUTER generates for a peer is one that another peer announced | Gives the peer the next generated id that none has (`tests/interop/tests/router.rs`) |
 | Aborts on a peer's group name over 255 octets | Disconnects the peer |
 | Aborts if `ZMQ_TOS`, `ZMQ_PRIORITY` or `ZMQ_BUSY_POLL` cannot be set | Ignores the failure |
 | Aborts if an I/O thread cannot be kept to the CPUs of `ZMQ_THREAD_AFFINITY_CPU_ADD`, as for one the machine does not have | The thread keeps the CPUs it had |

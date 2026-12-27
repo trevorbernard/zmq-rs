@@ -15,10 +15,11 @@ use crate::peers::{EndpointId, Peer, PeerCursor, PeerKey, PeerList, PeerMap, ran
 ///
 /// A peer's routing id is the identity it announced in its handshake. A
 /// peer that announced none gets a generated one: `0x00` and a 32-bit
-/// counter starting at a random value. A peer announcing an identity
-/// already in use is ignored: its messages are dropped and nothing can be
-/// sent to it. With [`handover`](Self::set_handover) it takes the identity
-/// over instead, and the peer that had it is disconnected.
+/// counter starting at a random value, passing over an id that a peer
+/// already has. A peer announcing an identity already in use is ignored:
+/// its messages are dropped and nothing can be sent to it. With
+/// [`handover`](Self::set_handover) it takes the identity over instead,
+/// and the peer that had it is disconnected.
 ///
 /// A connect can [assign](Self::assign) its peer a routing id instead, as
 /// libzmq's `ZMQ_CONNECT_ROUTING_ID`: that peer is routable before its
@@ -141,10 +142,7 @@ impl RouterTable {
 
     fn identify(&mut self, peers: &mut PeerList, key: PeerKey, announced: Frame) {
         let routing_id = if announced.is_empty() {
-            let mut generated = [0u8; 5];
-            generated[1..].copy_from_slice(&self.next_generated.to_be_bytes());
-            self.next_generated = self.next_generated.wrapping_add(1);
-            Frame::copy_from_slice(&generated)
+            self.generate()
         } else {
             announced
         };
@@ -158,6 +156,20 @@ impl RouterTable {
         }
         self.by_identity.insert(routing_id.as_bytes().into(), key);
         self.by_peer.insert(key, Route::Routable(routing_id));
+    }
+
+    /// The next generated id that no peer has. One that a peer announced
+    /// or was assigned is passed over, where libzmq's `router_t` gives it
+    /// out a second time and aborts.
+    fn generate(&mut self) -> Frame {
+        loop {
+            let mut generated = [0u8; 5];
+            generated[1..].copy_from_slice(&self.next_generated.to_be_bytes());
+            self.next_generated = self.next_generated.wrapping_add(1);
+            if !self.by_identity.contains_key(&generated[..]) {
+                return Frame::copy_from_slice(&generated);
+            }
+        }
     }
 
     /// The routing id of `peer`, if it has been identified and not ignored.
@@ -400,6 +412,36 @@ mod tests {
         }
         let counter = |id: &Frame| u32::from_be_bytes(id[1..].try_into().unwrap());
         assert_eq!(counter(&second), counter(&first).wrapping_add(1));
+    }
+
+    #[test]
+    fn router_passes_over_a_generated_id_that_a_peer_announced() {
+        for handover in [false, true] {
+            let (a, mut sa) = connection(10);
+            let (b, mut sb) = connection(10);
+            sa.establish("\0ABCD");
+            sb.establish("");
+            let mut peers = list(vec![a, b]);
+            let keys: Vec<PeerKey> = peers.iter().map(Peer::key).collect();
+            let mut table = RouterTable::default();
+            table.set_handover(handover);
+            table.next_generated = u32::from_be_bytes(*b"ABCD");
+            table.sync(&mut peers);
+            assert_eq!(
+                table.routing_id(keys[0]),
+                Some(&Frame::from("\0ABCD")),
+                "the peer that announced it keeps it, handover {handover}"
+            );
+            assert_eq!(
+                table.routing_id(keys[1]),
+                Some(&Frame::from("\0ABCE")),
+                "the next one free, handover {handover}"
+            );
+            assert_eq!(table.try_send(&mut peers, b"\0ABCD", msg("a")), Ok(()));
+            assert_eq!(table.try_send(&mut peers, b"\0ABCE", msg("b")), Ok(()));
+            assert_eq!(drain(&mut sa), [msg("a")]);
+            assert_eq!(drain(&mut sb), [msg("b")]);
+        }
     }
 
     #[test]
