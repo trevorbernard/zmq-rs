@@ -52,7 +52,7 @@ Three are open. The first two are found and held as they are by
 |---|---|
 | Takes a handshake command sent as a message frame, without the command flag | Refuses it as a message sent before the handshake is done; its monitor is told `UnexpectedCommand` |
 | Takes metadata in which a property has no name | Refuses the command. Its monitor is told nothing on a NULL socket or a server, and `InvalidMetadata` on a client |
-| A pipe that is full takes nothing more when its mark is raised, until its reader next says how far it has got; what it takes as messages are then read follows marks its `inproc` peer worked out anew | The pipe has the room the raised mark gives at once, and counts what was read up to the last multiple of the new low-water mark |
+| A pipe that is full takes nothing more when its mark is raised, until its reader next says how far it has got; what it takes as messages are then read follows marks its `inproc` peer worked out anew. Where the receiver raised it, the reader may next say so at a count the queue never reaches, and the pipe, emptied, takes nothing again | The pipe has the room the raised mark gives at once, and counts what was read up to the last multiple of the new low-water mark |
 
 The others were closed, each from a test that libzmq passed and zmq-rs
 failed; two turned out not to be what was listed, and stand as

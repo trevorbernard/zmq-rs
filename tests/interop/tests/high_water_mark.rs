@@ -131,3 +131,15 @@ fn a_mark_raised_on_a_full_pipe_gives_room_at_once_where_libzmq_s_waits_for_a_re
     assert_eq!(theirs(1, 1, &raised), [2, 0, 3], "libzmq");
     assert_eq!(ours(1, 1, &raised), [2, 2, 0], "zmq-rs");
 }
+
+/// Part of the same Divergence. A PULL that raises its mark on a full
+/// pipe moves the count at which libzmq's reader next says how far it has
+/// got: here to 7, with 6 queued. So libzmq's pipe, emptied, takes
+/// nothing ever again. Ours, emptied, has room.
+#[test]
+fn a_pipe_full_when_its_reader_raises_the_mark_stays_shut_once_emptied_in_libzmq_s_alone() {
+    let raised_and_emptied = [Step::RecvMark(10), Step::Read(6)];
+    assert_eq!(theirs(3, 3, &raised_and_emptied), [6, 0, 0], "libzmq");
+    let raised_and_emptied = [Step::RecvMark(10), Step::Read(6), Step::Read(7)];
+    assert_eq!(ours(3, 3, &raised_and_emptied), [6, 7, 0, 7], "zmq-rs");
+}
